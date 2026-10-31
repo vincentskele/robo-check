@@ -148,6 +148,9 @@ const renderHolderList = (holders) => {
 
     const nameEl = document.createElement('div');
     nameEl.className = 'holder-name';
+    if (!holder.voltUsername && !holder.twitterHandle && !holder.discordId && holder.walletAddress) {
+      nameEl.classList.add('solana-address');
+    }
     nameEl.textContent = holderLabel(holder);
 
     const metaEl = document.createElement('div');
@@ -191,10 +194,14 @@ const renderAttributes = (attributes = []) => {
 
 const renderHolderDetails = (holder) => {
   detailTitleEl.replaceChildren();
+  detailTitleEl.classList.remove('solana-address');
   if (holder.voltUsername) {
     detailTitleEl.appendChild(createVoltProfileLink(holder.voltUsername));
   } else {
     detailTitleEl.textContent = holderLabel(holder);
+    if (!holder.twitterHandle && !holder.discordId && holder.walletAddress) {
+      detailTitleEl.classList.add('solana-address');
+    }
   }
   detailSubtitleEl.textContent = `${holder.tokens?.length || 0} Solarian${holder.tokens?.length === 1 ? '' : 's'} in wallet`;
 

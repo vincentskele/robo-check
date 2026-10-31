@@ -139,6 +139,19 @@ input[type="text"] {
   box-shadow: 1px 1px 0 var(--black);
 }
 
+#walletAddress,
+#addWalletAddressInput,
+#walletSelect,
+#addWalletSelect,
+.solana-address {
+  text-transform: none;
+}
+
+.solana-address {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 select {
   width: 100%;
   padding: 8px;

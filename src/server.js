@@ -26,7 +26,6 @@ const PORT = process.env.PORT || 3000;
 
 // ✅ Address Configuration
 const RECEIVING_ADDRESS = process.env.RECEIVING_ADDRESS || "YourSolanaAddressHere";
-const VANITY_ADDRESS = process.env.VANITY_ADDRESS || RECEIVING_ADDRESS;
 
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || process.env.CLIENT_ID;
 const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || process.env.CLIENT_SECRET;
@@ -236,8 +235,8 @@ app.get('/auth/discord/callback', async (req, res) => {
 
 // ✅ API Endpoint to Get the Public Address
 app.get('/api/address', (req, res) => {
-    res.json({ address: VANITY_ADDRESS });
-    console.log(`📡 Served address: ${VANITY_ADDRESS}`);
+    res.json({ address: RECEIVING_ADDRESS });
+    console.log(`📡 Served address: ${RECEIVING_ADDRESS}`);
 });
 
 // ✅ Resolve Discord username by ID

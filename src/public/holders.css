@@ -193,6 +193,12 @@ a:hover {
   font-weight: 700;
 }
 
+.solana-address {
+  overflow-wrap: anywhere;
+  text-transform: none;
+  user-select: all;
+}
+
 .holder-meta {
   font-size: 0.65rem;
   color: var(--text-secondary);

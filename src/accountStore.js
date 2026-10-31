@@ -32,7 +32,9 @@ function normalizeDiscordId(discordId) {
 }
 
 function normalizeWalletAddress(walletAddress) {
-  return String(walletAddress || '').trim().toLowerCase();
+  // Solana addresses are Base58 and case-sensitive. Only remove surrounding
+  // whitespace; changing case can turn an address into a different wallet.
+  return String(walletAddress || '').trim();
 }
 
 function normalizeTwitterHandle(twitterHandle) {

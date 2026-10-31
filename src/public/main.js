@@ -29,7 +29,7 @@ document.addEventListener("DOMContentLoaded", function () {
         return;
     }
 
-    let vanityAddress = "";
+    let receivingAddress = "";
     let accountToken = "";
     let linkedAccount = null;
     let confirmHandler = null;
@@ -116,7 +116,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 <div class="wallet-card-header">
                     <div>
                         <div class="wallet-card-title">${wallet.isPrimary ? 'Primary Wallet' : 'Linked Wallet'}</div>
-                        <div class="wallet-address">${wallet.walletAddress}</div>
+                        <div class="wallet-address solana-address">${wallet.walletAddress}</div>
                     </div>
                 </div>
                 <div class="wallet-card-actions"></div>
@@ -212,6 +212,7 @@ document.addEventListener("DOMContentLoaded", function () {
     function openConfirmation(message, onConfirm) {
         if (!confirmOverlay || !confirmMessage || !confirmProceedButton) return;
         confirmMessage.textContent = message;
+        confirmMessage.classList.add('solana-address');
         confirmHandler = async () => {
             closeConfirmation();
             await onConfirm();
@@ -224,6 +225,7 @@ document.addEventListener("DOMContentLoaded", function () {
         if (!confirmOverlay) return;
         confirmOverlay.classList.add('hidden');
         confirmOverlay.setAttribute('aria-hidden', 'true');
+        confirmMessage?.classList.remove('solana-address');
         confirmHandler = null;
     }
 
@@ -303,14 +305,14 @@ document.addEventListener("DOMContentLoaded", function () {
                 throw new Error(payload.error || response.statusText || 'Failed to generate verification.');
             }
 
-            const displayAddress = vanityAddress || payload.receivingAddress;
+            const displayAddress = payload.receivingAddress || receivingAddress;
             pendingAdditionalWalletAddress = walletAddress;
             setAddWalletResult(`
                 <p><strong>Verification Generated</strong></p>
                 <p>Amount to send: <strong>${payload.amount} SOL</strong></p>
-                <p>Send to wallet: <strong>${displayAddress}</strong></p>
+                <p>Send to wallet: <strong class="solana-address">${displayAddress}</strong></p>
                 <p>Expires at: <strong>${new Date(payload.expiresAt).toLocaleString()}</strong></p>
-                <p>Please send the exact amount from <strong>${walletAddress}</strong> before expiration.</p>
+                <p>Please send the exact amount from <strong class="solana-address">${walletAddress}</strong> before expiration.</p>
             `);
             setAddWalletStatus({
                 visible: true,
@@ -331,13 +333,13 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    async function fetchVanityAddress() {
+    async function fetchReceivingAddress() {
         try {
             const response = await fetch('/api/address');
             const data = await response.json();
-            vanityAddress = data.address;
+            receivingAddress = data.address;
         } catch (error) {
-            console.error("❌ Error fetching vanity address:", error);
+            console.error("❌ Error fetching receiving address:", error);
         }
     }
 
@@ -415,7 +417,7 @@ document.addEventListener("DOMContentLoaded", function () {
         window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search);
     }
 
-    fetchVanityAddress();
+    fetchReceivingAddress();
     loadAccount();
 
     verificationForm.addEventListener('submit', async function(e) {
@@ -464,13 +466,13 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            const displayAddress = vanityAddress || payload.receivingAddress;
+            const displayAddress = payload.receivingAddress || receivingAddress;
             setResult(`
                 <p><strong>Verification Generated</strong></p>
                 <p>Amount to send: <strong>${payload.amount} SOL</strong></p>
-                <p>Send to wallet: <strong>${displayAddress}</strong></p>
+                <p>Send to wallet: <strong class="solana-address">${displayAddress}</strong></p>
                 <p>Expires at: <strong>${new Date(payload.expiresAt).toLocaleString()}</strong></p>
-                <p>Please send the exact amount from <strong>${walletAddress}</strong> before expiration.</p>
+                <p>Please send the exact amount from <strong class="solana-address">${walletAddress}</strong> before expiration.</p>
             `);
         } catch (error) {
             setResult(`<p>❌ An error occurred: ${error.message}</p>`);
@@ -494,13 +496,13 @@ document.addEventListener("DOMContentLoaded", function () {
             setResult(`
                 <p>✅ <strong>Confirmed!</strong></p>
                 <p>Your transaction of <strong>${data.amount} SOL</strong> has been successfully received.</p>
-                <p>Wallet <strong>${data.walletAddress}</strong> is now linked. Please allow 15-45 minutes for roles to update.</p>
+                <p>Wallet <strong class="solana-address">${data.walletAddress}</strong> is now linked. Please allow 15-45 minutes for roles to update.</p>
             `);
             if (
                 addWalletOverlay &&
                 !addWalletOverlay.classList.contains('hidden') &&
                 pendingAdditionalWalletAddress &&
-                String(data.walletAddress).trim().toLowerCase() === pendingAdditionalWalletAddress.trim().toLowerCase()
+                String(data.walletAddress).trim() === pendingAdditionalWalletAddress.trim()
             ) {
                 setAddWalletStatus({
                     visible: true,
@@ -509,7 +511,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 });
                 setAddWalletResult(`
                     <p><strong>Verification Complete</strong></p>
-                    <p>Wallet <strong>${data.walletAddress}</strong> is now linked to your Discord account.</p>
+                    <p>Wallet <strong class="solana-address">${data.walletAddress}</strong> is now linked to your Discord account.</p>
                 `);
             }
             await loadAccount();

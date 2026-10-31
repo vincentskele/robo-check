@@ -8,7 +8,6 @@ const {
 
   
   const API_BASE_URL = process.env.API_BASE_URL?.trim() || "http://localhost:3000";
-  const VANITY_ADDRESS = process.env.VANITY_ADDRESS?.trim() || "NO_VANITY_ADDRESS_PROVIDED";
   
   // Base58 regex pattern for Solana addresses (32-44 characters)
   const BASE58_REGEX = /^[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]{32,44}$/;
@@ -92,7 +91,7 @@ const {
           await interaction.editReply({
             content: `✅ **Verification request received!**\n` +
                      `📌 **Copy this amount:** ${data.amount} SOL\n` +
-                     `📩 **Send to:** ${VANITY_ADDRESS}`
+                     `📩 **Send to:** \`${data.receivingAddress}\``
           });
   
         } catch (error) {
@@ -104,4 +103,3 @@ const {
       }
     }
   };
-  
