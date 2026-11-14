@@ -95,10 +95,37 @@ async function updateRoles() {
     return;
   }
 
-  const holderDiscordIds = new Set(holders.map(h => h.discordId));
+  const holderEntriesByDiscordId = new Map(
+    holders
+      .map(holder => [String(holder?.discordId || '').trim(), holder])
+      .filter(([discordId]) => discordId)
+  );
+  const holderDiscordIds = new Set(holderEntriesByDiscordId.keys());
   const verifiedDiscordIds = new Set([...buildVerifiedAccountIndex(verified).keys()]);
 
   console.log(`✅ Holders: ${holderDiscordIds.size}, Verified: ${verifiedDiscordIds.size}`);
+
+  // Fetch each configured title role once per update. Keeping this list independent
+  // of the holders list lets us remove stale title roles from former holders too.
+  const titleRoles = [];
+  const allTitleEnvKeys = Object.keys(process.env).filter(k => k.startsWith('TITLE_ROLE_'));
+
+  for (const envKey of allTitleEnvKeys) {
+    const roleId = process.env[envKey]?.trim();
+    if (!roleId) continue;
+
+    const expectedTitle = envKey
+      .replace('TITLE_ROLE_', '')
+      .replace(/_/g, ' ')
+      .toLowerCase();
+
+    try {
+      const role = await guild.roles.fetch(roleId);
+      if (role) titleRoles.push({ expectedTitle, role });
+    } catch (e) {
+      console.warn(`⚠️ Failed to fetch role for ${envKey}:`, e.message);
+    }
+  }
 
   const members = await guild.members.fetch();
 
@@ -123,44 +150,24 @@ async function updateRoles() {
       }
 
       // --- NFT Title Roles ---
-      const holderEntry = holders.find(h => h.discordId === userId);
-      if (holderEntry) {
-        const currentTitles = holderEntry.tokens
+      const holderEntry = holderEntriesByDiscordId.get(userId);
+      const currentTitles = new Set(
+        (Array.isArray(holderEntry?.tokens) ? holderEntry.tokens : [])
           .map(token => token.metadata?.attributes?.find(attr => attr.trait_type === 'Title')?.value)
-          .filter(Boolean);
+          .filter(Boolean)
+          .map(title => String(title).toLowerCase())
+      );
 
-        const allTitleEnvKeys = Object.keys(process.env).filter(k => k.startsWith('TITLE_ROLE_'));
+      for (const { expectedTitle, role } of titleRoles) {
+        const hasTitle = currentTitles.has(expectedTitle);
+        const hasRole = member.roles.cache.has(role.id);
 
-        for (const envKey of allTitleEnvKeys) {
-          const roleId = process.env[envKey];
-          if (!roleId) continue;
-
-          const expectedTitle = envKey
-            .replace('TITLE_ROLE_', '')
-            .replace(/_/g, ' ')
-            .toLowerCase();
-
-          const hasTitle = currentTitles.some(t => t.toLowerCase() === expectedTitle);
-
-          let role;
-          try {
-            role = await guild.roles.fetch(roleId);
-          } catch (e) {
-            console.warn(`⚠️ Failed to fetch role for ${envKey}:`, e.message);
-            continue;
-          }
-
-          if (!role) continue;
-
-          const hasRole = member.roles.cache.has(role.id);
-
-          if (hasTitle && !hasRole) {
-            await member.roles.add(role);
-            console.log(`🎖️ Assigned "${role.name}" role to ${member.user.tag}`);
-          } else if (!hasTitle && hasRole) {
-            await member.roles.remove(role);
-            console.log(`🗑️ Removed stale role "${role.name}" from ${member.user.tag}`);
-          }
+        if (hasTitle && !hasRole) {
+          await member.roles.add(role);
+          console.log(`🎖️ Assigned "${role.name}" role to ${member.user.tag}`);
+        } else if (!hasTitle && hasRole) {
+          await member.roles.remove(role);
+          console.log(`🗑️ Removed stale role "${role.name}" from ${member.user.tag}`);
         }
       }
     } catch (err) {
