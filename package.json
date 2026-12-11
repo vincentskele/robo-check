@@ -16,5 +16,8 @@
     },
     "devDependencies": {
         "@metaplex-foundation/js": "^0.20.1"
+    },
+    "overrides": {
+        "rpc-websockets": "9.3.8"
     }
 }
