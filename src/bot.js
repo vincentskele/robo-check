@@ -66,6 +66,9 @@ const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
 
 // === Function to Check and Update Roles ===
 async function updateRoles() {
+  if (updateRoles.running) return;
+  updateRoles.running = true;
+  try {
   console.log("🔄 Checking for role updates...");
 
   const guild = await client.guilds.fetch(process.env.GUILD_ID);
@@ -84,12 +87,13 @@ async function updateRoles() {
 
   let holders = [], verified = [];
   try {
-    if (fs.existsSync(holdersFilePath)) {
-      holders = JSON.parse(fs.readFileSync(holdersFilePath, 'utf8'));
+    if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) {
+      console.warn('⚠️ Holder or verified data is missing; skipping role updates.');
+      return;
     }
-    if (fs.existsSync(verifiedFilePath)) {
-      verified = readVerifiedEntries();
-    }
+    holders = JSON.parse(fs.readFileSync(holdersFilePath, 'utf8'));
+    if (!Array.isArray(holders)) throw new Error('Invalid holders data.');
+    verified = readVerifiedEntries();
   } catch (err) {
     console.error("❌ Error reading JSON files:", err);
     return;
@@ -173,6 +177,11 @@ async function updateRoles() {
     } catch (err) {
       console.error(`❌ Failed to update roles for ${member.user?.tag || userId}:`, err);
     }
+  }
+  } catch (error) {
+    console.error('❌ Role update failed:', error);
+  } finally {
+    updateRoles.running = false;
   }
 }
 

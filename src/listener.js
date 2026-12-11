@@ -1,11 +1,13 @@
 const path = require('path'); // Ensure path is loaded first
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') }); // Load .env explicitly
 
-const { Connection, PublicKey, LAMPORTS_PER_SOL } = require('@solana/web3.js');
+const { Connection, PublicKey } = require('@solana/web3.js');
 const express = require('express');
 const fs = require('fs');
 const http = require('http');
 const WebSocket = require('ws'); // Import WebSocket
+const { writeJsonAtomic, withFileLock } = require('./atomicJson');
+const { matchesPaymentRequest } = require('./paymentMatch');
 const {
   dataDir,
   verifiedFile,
@@ -23,7 +25,7 @@ if (!process.env.LISTENER_PORT || !process.env.RECEIVING_ADDRESS || !process.env
 const SOLANA_RPC_URL = process.env.SOLANA_RPC_URL;
 const RECEIVING_ADDRESS = new PublicKey(process.env.RECEIVING_ADDRESS);
 const LISTENER_PORT = process.env.LISTENER_PORT || 4000;
-const POLL_INTERVAL = parseInt(process.env.SOLANA_POLL_INTERVAL) || 10000;
+const POLL_INTERVAL = Number.parseInt(process.env.SOLANA_POLL_INTERVAL, 10) || 10000;
 
 const connection = new Connection(SOLANA_RPC_URL, "confirmed");
 
@@ -38,7 +40,7 @@ if (!fs.existsSync(dataDir)) {
 // Initialize JSON files if missing
 const ensureFileExists = (filePath, defaultValue = []) => {
   if (!fs.existsSync(filePath)) {
-    fs.writeFileSync(filePath, JSON.stringify(defaultValue, null, 2));
+    writeJsonAtomic(filePath, defaultValue);
   }
 };
 
@@ -48,23 +50,22 @@ ensureFileExists(verifiedFile);
 // Read & Write JSON helper functions
 const readJson = (filePath) => {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!Array.isArray(parsed)) throw new Error('Expected a JSON array.');
+    return parsed;
   } catch (error) {
     console.error(`❌ Error reading ${filePath}:`, error);
-    return [];
+    throw error;
   }
 };
 
 const writeJson = (filePath, data) => {
-  try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
-  } catch (error) {
-    console.error(`❌ Error writing to ${filePath}:`, error);
-  }
+  writeJsonAtomic(filePath, data);
 };
 
 // Keep track of processed transaction signatures (avoid re-checking)
-const processedSignatures = new Set();
+const processedSignatures = new Map();
+let checking = false;
 
 // === Express & WebSocket Setup ===
 const app = express();
@@ -84,30 +85,58 @@ const broadcastPaymentConfirmed = (paymentData) => {
 
 // === Transaction Checking Logic ===
 const checkForTransactions = async () => {
+  if (checking) return;
+  checking = true;
   try {
-    // Get the most recent 10 signatures for the receiving address
-    const signatures = await connection.getSignaturesForAddress(RECEIVING_ADDRESS, { limit: 10 });
-    if (!signatures || signatures.length === 0) return;
-
-    let tokens = readJson(tokensFile);
     const now = Date.now();
-    let tokensModified = false;
+    for (const [signature, checkedAt] of processedSignatures) {
+      if (now - checkedAt > 20 * 60 * 1000) processedSignatures.delete(signature);
+    }
+    const pending = readJson(tokensFile).filter(token => !token.verified && token.expiresAt > now);
+    if (!pending.length) return;
+    const earliestCreatedAt = Math.min(...pending.map(token =>
+      Number(token.createdAt) || Number(token.expiresAt) - 15 * 60 * 1000
+    ));
 
-    // Loop over each signature from newest to oldest
-    for (const sigInfo of signatures) {
+    // Page through the full request window. Ten signatures can be exhausted
+    // during RPC outages or by unrelated transfers into the receiving wallet.
+    const signatures = [];
+    let before;
+    do {
+      const page = await connection.getSignaturesForAddress(RECEIVING_ADDRESS, { limit: 100, before }, 'confirmed');
+      if (!page.length) break;
+      signatures.push(...page);
+      before = page[page.length - 1].signature;
+      if (page.length < 100 || (page[page.length - 1].blockTime &&
+        page[page.length - 1].blockTime * 1000 < earliestCreatedAt - 1000)) break;
+    } while (signatures.length < 10000);
+
+    if (signatures.length >= 10000) {
+      console.warn('⚠️ Transaction scan reached 10000 signatures; pending payments need review.');
+    }
+
+    for (const sigInfo of signatures.reverse()) {
       const signature = sigInfo.signature;
-
-      // If we've already processed this signature, skip
       if (processedSignatures.has(signature)) continue;
+      if (sigInfo.err) {
+        processedSignatures.set(signature, now);
+        continue;
+      }
+      if (sigInfo.blockTime && sigInfo.blockTime * 1000 < earliestCreatedAt - 1000) {
+        processedSignatures.set(signature, now);
+        continue;
+      }
 
-      // Get the actual transaction
       const txn = await connection.getParsedTransaction(signature, {
         commitment: 'confirmed',
         maxSupportedTransactionVersion: 0
       });
       if (!txn) continue;
+      if (txn.meta?.err || !txn.blockTime) {
+        processedSignatures.set(signature, now);
+        continue;
+      }
 
-      // Inspect instructions for a system transfer into RECEIVING_ADDRESS
       const instructions = txn.transaction.message.instructions;
       for (const ix of instructions) {
         if (ix.program === 'system' && ix.parsed && ix.parsed.type === 'transfer') {
@@ -116,70 +145,43 @@ const checkForTransactions = async () => {
           // If it's not transferred to our listening address, skip
           if (info.destination !== RECEIVING_ADDRESS.toBase58()) continue;
 
-          const lamportsTransferred = info.lamports;
-
-          // Check if any unverified token request matches this transaction
-          tokens = tokens.filter(token => {
-            // If it's already verified or expired, keep it in array
-            if (token.verified || token.expiresAt < now) return true;
-            // If the receiving address is different, skip
-            if (token.receivingAddress && token.receivingAddress !== RECEIVING_ADDRESS.toBase58()) return true;
-            // If the source wallet doesn't match, skip
-            if (info.source !== token.walletAddress) return true;
-
-            // Compare lamports
-            const expectedLamports = Math.round(parseFloat(token.amount) * LAMPORTS_PER_SOL);
-            if (lamportsTransferred === expectedLamports) {
-              // Mark as verified
-              token.verified = true;
-              token.verifiedAt = now;
-
-              console.log(`✅ Payment verified for Discord ID: ${token.discordId} (Tx: ${signature})`);
-
-              // Add or update the linked wallet in verified.json
-              upsertVerifiedWallet({
-                ...token,
-                discordId: token.discordId,
-                twitterHandle: token.twitterHandle || null,
-                walletAddress: token.walletAddress,
-                verified: true,
-                linked: true,
-                verifiedAt: now,
-              });
-              tokensModified = true;
-
-              // Broadcast confirmation to WebSocket clients
-              broadcastPaymentConfirmed({
-                discordId: token.discordId,
-                amount: token.amount,
-                walletAddress: token.walletAddress,
-                verifiedAt: new Date(now).toISOString(),
-                txId: signature  // <-- Now we include the Tx ID
-              });
-
-              // Remove it from the tokens array (already verified)
-              return false;
+          const matched = withFileLock(tokensFile, () => {
+            const tokens = readJson(tokensFile);
+            const token = tokens.find(entry => matchesPaymentRequest(
+              entry, info, txn.blockTime * 1000, RECEIVING_ADDRESS.toBase58(), now
+            ));
+            if (!token) return null;
+            const previouslyUsed = readVerifiedEntries().some(entry => entry.txId === signature);
+            if (!previouslyUsed) {
+              upsertVerifiedWallet({ ...token, txId: signature, verifiedAt: now });
             }
-            return true;
+            writeJson(tokensFile, tokens.filter(entry => entry !== token));
+            return previouslyUsed ? null : token;
           });
+          if (matched) {
+            console.log(`✅ Payment verified for Discord ID: ${matched.discordId} (Tx: ${signature})`);
+            broadcastPaymentConfirmed({
+              discordId: matched.discordId,
+              amount: matched.amount,
+              walletAddress: matched.walletAddress,
+              verifiedAt: new Date(now).toISOString(),
+              txId: signature,
+            });
+          }
         }
       }
-      // Mark this signature as processed
-      processedSignatures.add(signature);
-    }
-
-    // If we modified tokens, save them
-    if (tokensModified) {
-      writeJson(tokensFile, tokens);
-      readVerifiedEntries();
+      processedSignatures.set(signature, now);
     }
   } catch (error) {
     console.error("❌ Error checking transactions:", error);
+  } finally {
+    checking = false;
   }
 };
 
 // === Poll the network at intervals for new transactions
 setInterval(checkForTransactions, POLL_INTERVAL);
+checkForTransactions();
 
 // === Basic Express API Endpoint
 app.get('/status', (req, res) => {

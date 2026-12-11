@@ -1,12 +1,13 @@
 require('dotenv').config(); // Load environment variables
 const express = require('express');
-const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
-const { v4: uuidv4 } = require('uuid');
+const { PublicKey } = require('@solana/web3.js');
+const { writeJsonAtomic, withFileLock } = require('./atomicJson');
 const {
+    dataDir,
     readHolders,
     readVerifiedEntries,
     buildVerifiedAccountIndex,
@@ -36,9 +37,10 @@ const ACCOUNT_TOKEN_SECRET =
     process.env.DISCORD_ACCOUNT_TOKEN_SECRET ||
     process.env.DISCORD_CLIENT_SECRET ||
     process.env.CLIENT_SECRET ||
-    process.env.TOKEN ||
-    "robocheck-account-secret";
+    process.env.TOKEN;
+if (!ACCOUNT_TOKEN_SECRET) throw new Error('An account token secret or Discord bot token is required.');
 const ACCOUNT_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const BOT_REQUEST_WINDOW_MS = 60 * 1000;
 
 function getServerOrigin() {
     const raw = process.env.BASE_URL || `http://localhost:${PORT}`;
@@ -138,7 +140,11 @@ function buildAccountResponse(discordId) {
 
 // ✅ Middleware
 app.use(express.json());
-app.use(cors()); // Enable CORS if frontend requests are from a different origin
+app.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+});
 app.use((req, res, next) => {
     res.setHeader(
         'Content-Security-Policy',
@@ -167,19 +173,35 @@ app.get('/auth/discord', (req, res) => {
     }
 
     const redirectUri = getDiscordRedirectUri();
+    const state = crypto.randomBytes(24).toString('base64url');
+    res.cookie('roboCheckOAuthState', state, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: getServerOrigin().startsWith('https://'),
+        maxAge: 5 * 60 * 1000,
+    });
     const params = new URLSearchParams({
         client_id: DISCORD_CLIENT_ID,
         redirect_uri: redirectUri,
         response_type: "code",
         scope: "identify",
-        prompt: "consent"
+        prompt: "consent",
+        state,
     });
 
     return res.redirect(`${DISCORD_OAUTH_AUTHORIZE_URL}?${params.toString()}`);
 });
 
 app.get('/auth/discord/callback', async (req, res) => {
-    const { code } = req.query;
+    const { code, state } = req.query;
+
+    const cookieState = String(req.headers.cookie || '').split(';')
+        .map((part) => part.trim())
+        .find((part) => part.startsWith('roboCheckOAuthState='))?.slice('roboCheckOAuthState='.length);
+    res.clearCookie('roboCheckOAuthState');
+    if (!state || !cookieState || String(state) !== cookieState) {
+        return res.status(400).send('Discord login session expired. Please try again.');
+    }
 
     if (!code) {
         return res.status(400).send("Missing Discord authorization code.");
@@ -261,7 +283,6 @@ app.get('/api/discord-username/:id', async (req, res) => {
 });
 
 // ✅ Path to `tokens.json` (inside `src/data/`)
-const dataDir = path.join(__dirname, 'data');
 const tokensFile = path.join(dataDir, 'tokens.json');
 const voltDbFile = path.resolve(__dirname, '..', '..', 'volt', 'points.db');
 
@@ -271,41 +292,29 @@ if (!fs.existsSync(dataDir)) {
 }
 
 // ✅ Ensure `tokens.json` Exists and is Valid
-if (!fs.existsSync(tokensFile) || fs.statSync(tokensFile).size === 0) {
-    fs.writeFileSync(tokensFile, JSON.stringify([], null, 2));
+if (!fs.existsSync(tokensFile)) {
+    writeJsonAtomic(tokensFile, []);
 }
 
-// ✅ Helper Function to Read Tokens and Auto-Cleanup Expired Entries
+// Read active payment requests. Expired requests are removed on the next write.
 const readTokens = () => {
     try {
         const fileContents = fs.readFileSync(tokensFile, 'utf8');
-        let tokens = fileContents ? JSON.parse(fileContents) : [];
+        const tokens = JSON.parse(fileContents);
+        if (!Array.isArray(tokens)) throw new Error('Invalid token store.');
         const now = Date.now();
 
-        // Filter out expired tokens dynamically when accessed
-        const validTokens = tokens.filter(entry => entry.expiresAt > now);
-
-        // If expired tokens were found, update the file
-        if (validTokens.length !== tokens.length) {
-            console.log(`🗑️ Auto-removed ${tokens.length - validTokens.length} expired requests`);
-            writeTokens(validTokens);
-        }
-
-        return validTokens;
+        return tokens.filter(entry => entry.expiresAt > now);
     } catch (error) {
         console.error("❌ Error reading tokens.json:", error);
-        return [];
+        throw error;
     }
 };
 
 
 // ✅ Helper Function to Write Tokens Safely
 const writeTokens = (tokens) => {
-    try {
-        fs.writeFileSync(tokensFile, JSON.stringify(tokens, null, 2));
-    } catch (error) {
-        console.error("❌ Error writing to tokens.json:", error);
-    }
+    writeJsonAtomic(tokensFile, tokens);
 };
 
 const readVoltUsernameMap = () => {
@@ -338,42 +347,68 @@ const readVoltUsernameMap = () => {
     }
 };
 
-// ✅ Function to Remove Expired Requests
-const cleanupExpiredRequests = () => {
-    let tokens = readTokens();
-    const now = Date.now();
-
-    // Filter out expired requests
-    const validTokens = tokens.filter(entry => entry.expiresAt > now);
-
-    if (validTokens.length !== tokens.length) {
-        console.log(`🗑️ Removed ${tokens.length - validTokens.length} expired requests`);
-        writeTokens(validTokens);
-    }
-};
-
 // ✅ Function to Generate a Small Random SOL Amount
 const generateRandomAmount = () => {
-    return (Math.random() * (0.00001 - 0.00000001) + 0.00000001).toFixed(8);
+    return (crypto.randomInt(1, 1001) / 100000000).toFixed(8);
 };
+
+function authenticatedPaymentDiscordId(req) {
+    const authorization = String(req.headers.authorization || '');
+    if (authorization.startsWith('Bearer ')) {
+        return verifyDiscordAccountToken(authorization.slice(7).trim()).discordId;
+    }
+
+    const timestamp = Number(req.headers['x-robo-check-timestamp']);
+    const signature = String(req.headers['x-robo-check-signature'] || '');
+    if (!DISCORD_BOT_TOKEN || !Number.isSafeInteger(timestamp) || Math.abs(Date.now() - timestamp) > BOT_REQUEST_WINDOW_MS) {
+        throw new Error('Discord login required.');
+    }
+    const discordId = normalizeDiscordId(req.body?.discordId);
+    const walletAddress = normalizeWalletAddress(req.body?.walletAddress);
+    const expected = crypto.createHmac('sha256', DISCORD_BOT_TOKEN)
+        .update(`${timestamp}:${discordId}:${walletAddress}`)
+        .digest('hex');
+    if (signature.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
+        throw new Error('Invalid bot request signature.');
+    }
+    return discordId;
+}
 
 // ✅ POST Endpoint to Generate a Payment Request
 app.post('/payment-request', (req, res) => {
-    const { discordId, twitterHandle, walletAddress } = req.body;
+    const { discordId, twitterHandle, walletAddress } = req.body || {};
 
-    if (!discordId || !walletAddress) {
-        return res.status(400).json({ error: "Missing discordId or walletAddress" });
+    let authenticatedDiscordId;
+    try {
+        authenticatedDiscordId = authenticatedPaymentDiscordId(req);
+    } catch (error) {
+        return res.status(401).json({ error: error.message });
     }
 
-    // ✅ Cleanup expired requests before adding a new one
-    cleanupExpiredRequests();
+    if (normalizeDiscordId(discordId) !== authenticatedDiscordId) {
+        return res.status(403).json({ error: 'Discord account does not match login.' });
+    }
 
     const normalizedDiscordId = normalizeDiscordId(discordId);
     const normalizedWalletAddress = normalizeWalletAddress(walletAddress);
-    const existingRequest = readTokens().find((entry) => (
-        normalizeWalletAddress(entry?.walletAddress) === normalizedWalletAddress
-    ));
-    const existingAccount = findAccountByWalletAddress(normalizedWalletAddress, readVerifiedEntries());
+    if (!/^\d{17,20}$/.test(normalizedDiscordId) || !/^[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]{32,44}$/.test(normalizedWalletAddress)) {
+        return res.status(400).json({ error: 'Invalid Discord ID or Solana wallet address.' });
+    }
+    try {
+        if (new PublicKey(normalizedWalletAddress).toBase58() !== normalizedWalletAddress) throw new Error('Invalid wallet.');
+    } catch (error) {
+        return res.status(400).json({ error: 'Invalid Solana wallet address.' });
+    }
+    const normalizedTwitter = normalizeTwitterHandle(twitterHandle);
+    if (normalizedTwitter && !/^[A-Za-z0-9_]{1,15}$/.test(normalizedTwitter)) {
+        return res.status(400).json({ error: 'Invalid X username.' });
+    }
+
+    try {
+    return withFileLock(tokensFile, () => {
+        const requests = readTokens();
+        const existingRequest = requests.find((entry) => normalizeWalletAddress(entry?.walletAddress) === normalizedWalletAddress);
+        const existingAccount = findAccountByWalletAddress(normalizedWalletAddress, readVerifiedEntries());
 
     if (existingRequest && normalizeDiscordId(existingRequest.discordId) !== normalizedDiscordId) {
         const ownerLabel = existingRequest.twitterHandle
@@ -399,8 +434,16 @@ app.post('/payment-request', (req, res) => {
         });
     }
 
+    if (existingRequest) {
+        return res.json({
+            expiresAt: existingRequest.expiresAt,
+            amount: existingRequest.amount,
+            receivingAddress: existingRequest.receivingAddress || RECEIVING_ADDRESS,
+        });
+    }
+
     // ✅ Create a unique token (stored internally)
-    const token = uuidv4();
+    const token = crypto.randomUUID();
     const expiresAt = Date.now() + 15 * 60 * 1000; // 15 minutes
 
     // ✅ Generate random amount to send
@@ -408,18 +451,17 @@ app.post('/payment-request', (req, res) => {
 
     // ✅ Store request internally
     const requestEntry = {
-        discordId,
-        twitterHandle: normalizeTwitterHandle(twitterHandle) || null,
-        walletAddress,
+        discordId: normalizedDiscordId,
+        twitterHandle: normalizedTwitter || null,
+        walletAddress: normalizedWalletAddress,
         token, // Stored internally
+        createdAt: Date.now(),
         expiresAt,
         amount,
         receivingAddress: RECEIVING_ADDRESS
     };
 
     // ✅ Read existing data
-    let requests = readTokens();
-
     // ✅ Add new request
     requests.push(requestEntry);
 
@@ -432,6 +474,11 @@ app.post('/payment-request', (req, res) => {
         amount,
         receivingAddress: RECEIVING_ADDRESS
     });
+    });
+    } catch (error) {
+        console.error('❌ Failed to create payment request:', error);
+        return res.status(500).json({ error: 'Failed to create payment request.' });
+    }
 });
 
 app.get('/api/account', requireDiscordAccountAuth, (req, res) => {

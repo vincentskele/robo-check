@@ -5,3 +5,5 @@ src/data/holders.json
 src/data/verified.json
 src/data/tokens.json
 src/data/metadata.json
+src/data/*.lock/
+src/data/.*.tmp

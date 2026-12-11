@@ -1,13 +1,15 @@
 const fs = require('fs');
 const path = require('path');
+const { writeJsonAtomic, withFileLock } = require('./atomicJson');
 
-const dataDir = path.join(__dirname, 'data');
+const dataDir = process.env.ROBO_CHECK_DATA_DIR || path.join(__dirname, 'data');
 const verifiedFile = path.join(dataDir, 'verified.json');
 const holdersFile = path.join(dataDir, 'holders.json');
 
 function ensureJsonFile(filePath, defaultValue = []) {
   if (!fs.existsSync(filePath)) {
-    fs.writeFileSync(filePath, JSON.stringify(defaultValue, null, 2));
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    writeJsonAtomic(filePath, defaultValue);
   }
 }
 
@@ -15,16 +17,19 @@ function readJsonFile(filePath, fallback = []) {
   try {
     ensureJsonFile(filePath, fallback);
     const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = raw ? JSON.parse(raw) : fallback;
-    return Array.isArray(fallback) ? (Array.isArray(parsed) ? parsed : fallback) : (parsed || fallback);
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(fallback) && !Array.isArray(parsed)) {
+      throw new Error('Expected a JSON array.');
+    }
+    return parsed;
   } catch (error) {
     console.error(`❌ Error reading ${filePath}:`, error);
-    return Array.isArray(fallback) ? [...fallback] : fallback;
+    throw error;
   }
 }
 
 function writeJsonFile(filePath, value) {
-  fs.writeFileSync(filePath, JSON.stringify(value, null, 2));
+  writeJsonAtomic(filePath, value);
 }
 
 function normalizeDiscordId(discordId) {
@@ -167,6 +172,7 @@ function findAccountByWalletAddress(walletAddress, entries = readVerifiedEntries
 }
 
 function upsertVerifiedWallet(payload) {
+  return withFileLock(verifiedFile, () => {
   const discordId = normalizeDiscordId(payload?.discordId);
   const walletAddress = String(payload?.walletAddress || '').trim();
   if (!discordId || !walletAddress) {
@@ -176,6 +182,11 @@ function upsertVerifiedWallet(payload) {
   const normalizedWallet = normalizeWalletAddress(walletAddress);
   const normalizedTwitter = normalizeTwitterHandle(payload?.twitterHandle) || null;
   const entries = readVerifiedEntries();
+  if (entries.some((entry) => isActiveVerifiedEntry(entry) &&
+    normalizeWalletAddress(entry.walletAddress) === normalizedWallet &&
+    normalizeDiscordId(entry.discordId) !== discordId)) {
+    throw new Error('Wallet is already linked to another Discord account.');
+  }
   const sameDiscordActiveCount = entries.filter(
     (entry) => normalizeDiscordId(entry.discordId) === discordId && isActiveVerifiedEntry(entry)
   ).length;
@@ -237,9 +248,11 @@ function upsertVerifiedWallet(payload) {
 
   writeVerifiedEntries(nextEntries);
   return getAccountByDiscordId(discordId, nextEntries);
+  });
 }
 
 function setPrimaryWallet(discordId, walletAddress) {
+  return withFileLock(verifiedFile, () => {
   const normalizedDiscordId = normalizeDiscordId(discordId);
   const normalizedWallet = normalizeWalletAddress(walletAddress);
   if (!normalizedDiscordId || !normalizedWallet) {
@@ -267,9 +280,11 @@ function setPrimaryWallet(discordId, walletAddress) {
 
   writeVerifiedEntries(nextEntries);
   return getAccountByDiscordId(discordId, nextEntries);
+  });
 }
 
 function unlinkWallet(discordId, walletAddress) {
+  return withFileLock(verifiedFile, () => {
   const normalizedDiscordId = normalizeDiscordId(discordId);
   const normalizedWallet = normalizeWalletAddress(walletAddress);
   if (!normalizedDiscordId || !normalizedWallet) {
@@ -303,16 +318,20 @@ function unlinkWallet(discordId, walletAddress) {
   const remaining = nextEntries.filter(
     (entry) => normalizeDiscordId(entry.discordId) === normalizedDiscordId && isActiveVerifiedEntry(entry)
   );
-  if (remaining.length === 1) {
-    remaining[0].isPrimary = true;
-    remaining[0].updatedAt = now;
+  if (remaining.length && !remaining.some((entry) => entry.isPrimary)) {
+    const nextPrimary = remaining.sort((left, right) =>
+      (Number(right.updatedAt) || 0) - (Number(left.updatedAt) || 0))[0];
+    nextPrimary.isPrimary = true;
+    nextPrimary.updatedAt = now;
   }
 
   writeVerifiedEntries(nextEntries);
   return getAccountByDiscordId(discordId, nextEntries);
+  });
 }
 
 function updateTwitterHandle(discordId, twitterHandle) {
+  return withFileLock(verifiedFile, () => {
   const normalizedDiscordId = normalizeDiscordId(discordId);
   const normalizedTwitter = normalizeTwitterHandle(twitterHandle) || null;
   if (!normalizedDiscordId) {
@@ -339,6 +358,7 @@ function updateTwitterHandle(discordId, twitterHandle) {
 
   writeVerifiedEntries(nextEntries);
   return getAccountByDiscordId(discordId, nextEntries);
+  });
 }
 
 function readHolders() {

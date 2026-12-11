@@ -34,6 +34,7 @@ document.addEventListener("DOMContentLoaded", function () {
     let linkedAccount = null;
     let confirmHandler = null;
     let pendingAdditionalWalletAddress = '';
+    let pendingWalletAddress = '';
 
     const discordIdPattern = /^\d{17,20}$/;
     const twitterPattern = /^[A-Za-z0-9_]{1,15}$/;
@@ -41,6 +42,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function setResult(html) {
         if (resultBox) resultBox.innerHTML = html;
+    }
+
+    function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, (character) => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[character]);
     }
 
     function setPanelVisibility(isVisible) {
@@ -116,11 +123,12 @@ document.addEventListener("DOMContentLoaded", function () {
                 <div class="wallet-card-header">
                     <div>
                         <div class="wallet-card-title">${wallet.isPrimary ? 'Primary Wallet' : 'Linked Wallet'}</div>
-                        <div class="wallet-address solana-address">${wallet.walletAddress}</div>
+                        <div class="wallet-address solana-address"></div>
                     </div>
                 </div>
                 <div class="wallet-card-actions"></div>
             `;
+            card.querySelector('.wallet-address').textContent = wallet.walletAddress;
 
             const actions = card.querySelector('.wallet-card-actions');
             if (actions && !wallet.isPrimary) {
@@ -142,7 +150,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         hydrateAccountUi(linkedAccount);
                         setResult('<p>✅ Primary wallet updated.</p>');
                     } catch (error) {
-                        setResult(`<p>❌ ${error.message}</p>`);
+                        setResult(`<p>❌ ${escapeHtml(error.message)}</p>`);
                     } finally {
                         primaryButton.disabled = false;
                     }
@@ -170,7 +178,7 @@ document.addEventListener("DOMContentLoaded", function () {
                             hydrateAccountUi(linkedAccount);
                             setResult('<p>✅ Wallet unlinked.</p>');
                         } catch (error) {
-                            setResult(`<p>❌ ${error.message}</p>`);
+                            setResult(`<p>❌ ${escapeHtml(error.message)}</p>`);
                         } finally {
                             unlinkButton.disabled = false;
                         }
@@ -296,7 +304,7 @@ document.addEventListener("DOMContentLoaded", function () {
             if (addWalletSubmitButton) addWalletSubmitButton.disabled = true;
             const response = await fetch('/payment-request', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getAccountHeaders(),
                 body: JSON.stringify({ discordId, twitterHandle, walletAddress })
             });
 
@@ -309,10 +317,10 @@ document.addEventListener("DOMContentLoaded", function () {
             pendingAdditionalWalletAddress = walletAddress;
             setAddWalletResult(`
                 <p><strong>Verification Generated</strong></p>
-                <p>Amount to send: <strong>${payload.amount} SOL</strong></p>
-                <p>Send to wallet: <strong class="solana-address">${displayAddress}</strong></p>
-                <p>Expires at: <strong>${new Date(payload.expiresAt).toLocaleString()}</strong></p>
-                <p>Please send the exact amount from <strong class="solana-address">${walletAddress}</strong> before expiration.</p>
+                <p>Amount to send: <strong>${escapeHtml(payload.amount)} SOL</strong></p>
+                <p>Send to wallet: <strong class="solana-address">${escapeHtml(displayAddress)}</strong></p>
+                <p>Expires at: <strong>${escapeHtml(new Date(payload.expiresAt).toLocaleString())}</strong></p>
+                <p>Please send the exact amount from <strong class="solana-address">${escapeHtml(walletAddress)}</strong> before expiration.</p>
             `);
             setAddWalletStatus({
                 visible: true,
@@ -327,7 +335,7 @@ document.addEventListener("DOMContentLoaded", function () {
             }
             setResult('<p>📝 Additional wallet verification created. Complete the payment shown in the popup.</p>');
         } catch (error) {
-            setAddWalletResult(`<p>❌ ${error.message}</p>`);
+            setAddWalletResult(`<p>❌ ${escapeHtml(error.message)}</p>`);
         } finally {
             if (addWalletSubmitButton && !pendingAdditionalWalletAddress) addWalletSubmitButton.disabled = false;
         }
@@ -343,7 +351,7 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    async function loadAccount() {
+    async function loadAccount(hydrate = true) {
         if (!accountToken) {
             setPanelVisibility(false);
             return;
@@ -355,14 +363,15 @@ document.addEventListener("DOMContentLoaded", function () {
             });
             const account = await response.json();
             if (!response.ok) throw new Error(account.error || 'Failed to load linked wallets.');
-            hydrateAccountUi(account);
+            if (hydrate) hydrateAccountUi(account);
+            return account;
         } catch (error) {
             console.error('❌ Error loading account:', error);
             if (/Unauthorized|Missing account token|expired/i.test(String(error.message || ''))) {
                 accountToken = '';
                 window.localStorage.removeItem('roboCheckAccountToken');
             }
-            setResult(`<p>❌ ${error.message}</p>`);
+            setResult(`<p>❌ ${escapeHtml(error.message)}</p>`);
             setPanelVisibility(false);
         }
     }
@@ -430,6 +439,12 @@ document.addEventListener("DOMContentLoaded", function () {
         let twitterHandle = String(twitterInput?.value || '').trim().replace(/^@+/, '');
         const walletAddress = String(walletInput?.value || '').trim();
 
+        if (!accountToken) {
+            setResult('<p>❌ Connect your Discord account before creating a verification request.</p>');
+            submitButton.disabled = false;
+            return;
+        }
+
         if (!discordIdPattern.test(discordId)) {
             setResult(`<p>❌ Invalid Discord ID. Must be 17-20 digits.</p>`);
             submitButton.disabled = false;
@@ -455,74 +470,50 @@ document.addEventListener("DOMContentLoaded", function () {
         try {
             const response = await fetch('/payment-request', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getAccountHeaders(),
                 body: JSON.stringify({ discordId, twitterHandle, walletAddress })
             });
 
             const payload = await response.json();
             if (!response.ok) {
-                setResult(`<p>❌ Error: ${payload.error || response.statusText}</p>`);
+                setResult(`<p>❌ Error: ${escapeHtml(payload.error || response.statusText)}</p>`);
                 submitButton.disabled = false;
                 return;
             }
 
             const displayAddress = payload.receivingAddress || receivingAddress;
+            pendingWalletAddress = walletAddress;
             setResult(`
                 <p><strong>Verification Generated</strong></p>
-                <p>Amount to send: <strong>${payload.amount} SOL</strong></p>
-                <p>Send to wallet: <strong class="solana-address">${displayAddress}</strong></p>
-                <p>Expires at: <strong>${new Date(payload.expiresAt).toLocaleString()}</strong></p>
-                <p>Please send the exact amount from <strong class="solana-address">${walletAddress}</strong> before expiration.</p>
+                <p>Amount to send: <strong>${escapeHtml(payload.amount)} SOL</strong></p>
+                <p>Send to wallet: <strong class="solana-address">${escapeHtml(displayAddress)}</strong></p>
+                <p>Expires at: <strong>${escapeHtml(new Date(payload.expiresAt).toLocaleString())}</strong></p>
+                <p>Please send the exact amount from <strong class="solana-address">${escapeHtml(walletAddress)}</strong> before expiration.</p>
             `);
         } catch (error) {
-            setResult(`<p>❌ An error occurred: ${error.message}</p>`);
+            setResult(`<p>❌ An error occurred: ${escapeHtml(error.message)}</p>`);
             console.error("❌ Verification Error:", error);
         }
 
         submitButton.disabled = false;
     });
 
-    const socket = new WebSocket("ws://localhost:4000");
-
-    socket.addEventListener("open", () => {
-        console.log("✅ WebSocket connected. Listening for payment confirmations...");
-    });
-
-    socket.addEventListener("message", async (event) => {
-        const data = JSON.parse(event.data);
-        const currentDiscordId = String(discordInput?.value || '').trim();
-
-        if (data.status === "confirmed" && data.walletAddress && String(data.discordId || '') === currentDiscordId) {
-            setResult(`
-                <p>✅ <strong>Confirmed!</strong></p>
-                <p>Your transaction of <strong>${data.amount} SOL</strong> has been successfully received.</p>
-                <p>Wallet <strong class="solana-address">${data.walletAddress}</strong> is now linked. Please allow 15-45 minutes for roles to update.</p>
-            `);
-            if (
-                addWalletOverlay &&
-                !addWalletOverlay.classList.contains('hidden') &&
-                pendingAdditionalWalletAddress &&
-                String(data.walletAddress).trim() === pendingAdditionalWalletAddress.trim()
-            ) {
-                setAddWalletStatus({
-                    visible: true,
-                    complete: true,
-                    text: 'Verification complete',
-                });
-                setAddWalletResult(`
-                    <p><strong>Verification Complete</strong></p>
-                    <p>Wallet <strong class="solana-address">${data.walletAddress}</strong> is now linked to your Discord account.</p>
-                `);
-            }
-            await loadAccount();
+    setInterval(async () => {
+        if (!accountToken || (!pendingWalletAddress && !pendingAdditionalWalletAddress)) return;
+        const account = await loadAccount(false);
+        if (!account) return;
+        const wallets = Array.isArray(account.wallets) ? account.wallets : [];
+        const primaryConfirmed = pendingWalletAddress && wallets.some((wallet) => wallet.walletAddress === pendingWalletAddress);
+        const additionalConfirmed = pendingAdditionalWalletAddress && wallets.some((wallet) => wallet.walletAddress === pendingAdditionalWalletAddress);
+        if (primaryConfirmed || additionalConfirmed) hydrateAccountUi(account);
+        if (primaryConfirmed) {
+            setResult(`<p>✅ <strong>Confirmed!</strong> Wallet <strong class="solana-address">${escapeHtml(pendingWalletAddress)}</strong> is linked. Please allow 15-45 minutes for roles to update.</p>`);
+            pendingWalletAddress = '';
         }
-    });
-
-    socket.addEventListener("close", () => {
-        console.log("❌ WebSocket connection closed.");
-    });
-
-    socket.addEventListener("error", (error) => {
-        console.error("❌ WebSocket Error:", error);
-    });
+        if (additionalConfirmed) {
+            setAddWalletStatus({ visible: true, complete: true, text: 'Verification complete' });
+            setAddWalletResult(`<p><strong>Verification Complete</strong></p><p>Wallet <strong class="solana-address">${escapeHtml(pendingAdditionalWalletAddress)}</strong> is linked to your Discord account.</p>`);
+            pendingAdditionalWalletAddress = '';
+        }
+    }, 10000);
 });

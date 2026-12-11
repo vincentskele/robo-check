@@ -4,7 +4,7 @@ const {
     TextInputStyle,
     ActionRowBuilder,
   } = require('discord.js');
-  const fetch = (...args) => import('node-fetch').then(mod => mod.default(...args));
+  const crypto = require('crypto');
 
   
   const API_BASE_URL = process.env.API_BASE_URL?.trim() || "http://localhost:3000";
@@ -73,10 +73,18 @@ const {
   
         try {
           await interaction.deferReply({ ephemeral: true });
+          const timestamp = Date.now();
+          const signature = crypto.createHmac('sha256', process.env.TOKEN)
+            .update(`${timestamp}:${discordId}:${walletAddress}`)
+            .digest('hex');
   
           const response = await fetch(`${API_BASE_URL}/payment-request`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Robo-Check-Timestamp': String(timestamp),
+              'X-Robo-Check-Signature': signature,
+            },
             body: JSON.stringify({ discordId, twitterHandle, walletAddress })
           });
   

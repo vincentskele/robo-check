@@ -1,6 +1,7 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+const { writeJsonAtomic } = require('./atomicJson');
 const { Connection, clusterApiUrl, PublicKey } = require('@solana/web3.js');
 const {
   getAccountByDiscordId,
@@ -38,13 +39,14 @@ function loadSolariansMintList() {
 }
 
 const solariansMintList = loadSolariansMintList();
+const solarianMints = new Set(solariansMintList);
 console.log(`✅ Loaded ${solariansMintList.length} solarian mint(s)`);
 
 // ----------------------
 // Setup Solana Connection
 // ----------------------
 const rpcUrl = process.env.SOLANA_RPC_URL || clusterApiUrl('mainnet-beta');
-const connection = new Connection(rpcUrl, 'processed');
+const connection = new Connection(rpcUrl, 'confirmed');
 
 // ----------------------
 // Function: Get Token Accounts for a Wallet
@@ -52,12 +54,10 @@ const connection = new Connection(rpcUrl, 'processed');
 async function getTokenAccounts(wallet, retries = 3) {
   try {
     const pubkey = new PublicKey(wallet);
-    // Request a 0-lamport airdrop to force fresh data (ignoring any errors)
-    await connection.requestAirdrop(pubkey, 0).catch(() => {});
     const tokenAccounts = await connection.getParsedTokenAccountsByOwner(
       pubkey,
       { programId: new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') },
-      'processed'
+      'confirmed'
     );
     return tokenAccounts.value
       .filter(acc => acc.account.data.parsed.info.tokenAmount.uiAmount > 0)
@@ -68,37 +68,16 @@ async function getTokenAccounts(wallet, retries = 3) {
       console.log(`🔄 Retrying (${retries} attempt(s) left)...`);
       return getTokenAccounts(wallet, retries - 1);
     }
-    return [];
+    throw err;
   }
 }
-// Get metadata (read-only)
-const { Metaplex, guestIdentity } = require('@metaplex-foundation/js');
-
-// Set up Metaplex with guest (read-only) access
-const metaplex = Metaplex.make(connection).use(guestIdentity());
-
-async function getNftMetadata(mintAddress) {
-  try {
-    const nft = await metaplex.nfts().findByMint({ mintAddress: new PublicKey(mintAddress) });
-    return {
-      name: nft.name,
-      symbol: nft.symbol,
-      image: nft.json?.image,
-      attributes: nft.json?.attributes,
-      uri: nft.uri,
-    };
-  } catch (err) {
-    console.error(`❌ Failed to get metadata for ${mintAddress}: ${err.message}`);
-    return null;
-  }
-}
-
-
-
 // ----------------------
 // Function: Generate Holders List
 // ----------------------
 async function generateHoldersList() {
+  if (generateHoldersList.running) return;
+  generateHoldersList.running = true;
+  try {
   console.log(`🔄 Running generateHoldersList at ${new Date().toLocaleString()}`);
 
   const verifiedEntries = readVerifiedEntries();
@@ -119,7 +98,7 @@ async function generateHoldersList() {
     for (const wallet of walletList) {
       console.log(`   ↳ Wallet: ${wallet.walletAddress}`);
       const tokens = await getTokenAccounts(wallet.walletAddress);
-      const matchingTokens = tokens.filter(token => solariansMintList.includes(token));
+      const matchingTokens = tokens.filter(token => solarianMints.has(token));
       matchingTokens.forEach((mint) => {
         if (!tokenMap.has(mint)) {
           tokenMap.set(mint, {
@@ -148,11 +127,16 @@ async function generateHoldersList() {
   }
 
   try {
-    fs.writeFileSync(holdersFile, JSON.stringify(holders, null, 2));
+    writeJsonAtomic(holdersFile, holders);
     console.log(`🎉 Holders list updated at ${new Date().toLocaleString()}`);
     console.log(`📝 File written to: ${holdersFile}`);
   } catch (err) {
     console.error(`❌ Failed to write holders file: ${err.message}`);
+  }
+  } catch (error) {
+    console.error('❌ Holder generation failed; keeping the previous holders list:', error);
+  } finally {
+    generateHoldersList.running = false;
   }
 }
 

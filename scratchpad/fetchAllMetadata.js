@@ -1,6 +1,5 @@
 require('dotenv').config();
 const fs = require('fs');
-const fetch = (...args) => import('node-fetch').then(({ default: fetch }) => fetch(...args));
 const { Connection, clusterApiUrl, PublicKey } = require('@solana/web3.js');
 const { Metaplex, guestIdentity } = require('@metaplex-foundation/js');
 

@@ -1,23 +1,22 @@
-cat > README.md <<EOL
-# 🚀 Robo Check
+# Robo-Check
 
-Robo Check is a **Solana transaction listener** that verifies **incoming SOL payments** and stores verified transactions.
-It then checks the verified wallets for NFTs from the defined mintlist and assigns role accordingly in discord.
-It also serves a front end for UI.
+Robo-Check links a Solana wallet to a Discord account after a small, exact SOL transfer. It scans linked wallets for Solarians, publishes the holders page, and updates Discord roles.
 
----
+## Setup
 
-## 🛠️ Installation
+Use Node.js 22 or newer. Install `sqlite3` if the holders page needs Volt usernames. Provide `src/data/metadata.json` for Solarian metadata; this generated file is intentionally not tracked by Git.
 
 ```sh
-git clone https://github.com/vincentskele/robo-check
+git clone https://github.com/vincentskele/robo-check.git
 cd robo-check
 cp .env.example .env
-```
-Set up your env
-
-```
-npm i
+npm ci
+npm test
 npm start
 ```
 
+Set the Discord, Solana RPC, and receiving wallet values in `.env`. The Discord OAuth redirect URL must be `${BASE_URL}/auth/discord/callback`. Website users connect their Discord account before requesting a payment. The `/verify` bot command also creates payment requests.
+
+Runtime data lives in `src/data/verified.json`, `src/data/tokens.json`, and `src/data/holders.json`. Back up these files before moving the service. They are intentionally not tracked by Git. `ROBO_CHECK_DATA_DIR` can point to a different runtime data directory; `metadata.json` must be present there for holder generation.
+
+On the Solarians server, the PM2 application is named `veri` and runs `npm start` from `/root/robo-check`. After pulling, run `npm ci --omit=dev` and restart it with `pm2 restart veri`. The metadata generation scratchpad uses a development dependency and needs a full `npm ci` when run manually.
