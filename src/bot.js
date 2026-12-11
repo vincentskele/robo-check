@@ -16,7 +16,7 @@ const {
 
 // === Load and Validate Environment Variables ===
 const API_BASE_URL = process.env.API_BASE_URL?.trim() || "http://localhost:3000";
-const WEBSOCKET_URL = process.env.WEBSOCKET_URL?.trim() || "ws://localhost:4000";
+const WEBSOCKET_URL = process.env.WEBSOCKET_URL?.trim() || "ws://127.0.0.1:4000";
 const REQUIRED_ENV_VARS = ["TOKEN", "CLIENT_ID", "GUILD_ID", "HOLDER_ROLE_ID", "ROLE_ID"];
 
 REQUIRED_ENV_VARS.forEach(varName => {

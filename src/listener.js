@@ -189,7 +189,7 @@ app.get('/status', (req, res) => {
 });
 
 // === Start Express & WebSocket Server
-server.listen(LISTENER_PORT, () => {
+server.listen(LISTENER_PORT, '127.0.0.1', () => {
   console.log(`📡 Listener API running on http://localhost:${LISTENER_PORT}`);
 });
 
