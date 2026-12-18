@@ -16,14 +16,14 @@ const {
 } = require('./accountStore');
 
 // Ensure required environment variables exist
-if (!process.env.LISTENER_PORT || !process.env.RECEIVING_ADDRESS || !process.env.SOLANA_RPC_URL) {
+if (!process.env.LISTENER_PORT || !process.env.SOLANA_RPC_URL) {
   console.error("❌ ERROR: Missing required environment variables in .env file.");
   process.exit(1);
 }
 
 // Load environment variables
 const SOLANA_RPC_URL = process.env.SOLANA_RPC_URL;
-const RECEIVING_ADDRESS = new PublicKey(process.env.RECEIVING_ADDRESS);
+const RECEIVING_ADDRESS = process.env.RECEIVING_ADDRESS || null;
 const LISTENER_PORT = process.env.LISTENER_PORT || 4000;
 const POLL_INTERVAL = Number.parseInt(process.env.SOLANA_POLL_INTERVAL, 10) || 10000;
 
@@ -83,7 +83,95 @@ const broadcastPaymentConfirmed = (paymentData) => {
   });
 };
 
-// === Transaction Checking Logic ===
+// Scan each pending wallet's transaction history, including transfers to itself.
+async function checkWalletTransactions(pending, now) {
+  const wallet = new PublicKey(pending.walletAddress);
+  const earliestCreatedAt = Number(pending.createdAt) || Number(pending.expiresAt) - 15 * 60 * 1000;
+
+  const signatures = [];
+  let before;
+  do {
+    const page = await connection.getSignaturesForAddress(wallet, { limit: 100, before }, 'confirmed');
+    if (!page.length) break;
+    signatures.push(...page);
+    before = page[page.length - 1].signature;
+    if (page.length < 100 || (page[page.length - 1].blockTime &&
+      page[page.length - 1].blockTime * 1000 < earliestCreatedAt - 1000)) break;
+  } while (signatures.length < 10000);
+
+  if (signatures.length >= 10000) {
+    console.warn(`⚠️ Transaction scan reached 10000 signatures for ${pending.walletAddress}; pending verification needs review.`);
+  }
+
+  for (const sigInfo of signatures.reverse()) {
+    const signature = sigInfo.signature;
+    const cacheKey = `${pending.walletAddress}:${signature}`;
+    if (processedSignatures.has(cacheKey)) continue;
+    if (sigInfo.err || (sigInfo.blockTime && sigInfo.blockTime * 1000 < earliestCreatedAt - 1000)) {
+      processedSignatures.set(cacheKey, now);
+      continue;
+    }
+
+    const txn = await connection.getParsedTransaction(signature, {
+      commitment: 'confirmed',
+      maxSupportedTransactionVersion: 0
+    });
+    if (!txn) continue;
+    if (!txn.meta || txn.meta.err || !txn.blockTime) {
+      processedSignatures.set(cacheKey, now);
+      continue;
+    }
+
+    const message = txn.transaction.message;
+    if (!message.accountKeys.some(account => account.signer && account.pubkey.equals(wallet))) {
+      processedSignatures.set(cacheKey, now);
+      continue;
+    }
+
+    // A self-transfer has no net SOL balance change apart from fees.
+    // Match the transfer instruction's amount and both addresses directly.
+    for (const ix of message.instructions) {
+      if (ix.program !== 'system' || ix.parsed?.type !== 'transfer') continue;
+
+      const matched = withFileLock(tokensFile, () => {
+        const tokens = readJson(tokensFile);
+        const token = tokens.find(entry => entry.walletAddress === pending.walletAddress &&
+          entry.token === pending.token &&
+          matchesPaymentRequest(entry, ix.parsed.info, txn.blockTime * 1000,
+            entry.receivingAddress || RECEIVING_ADDRESS || entry.walletAddress, now));
+        if (!token) return null;
+
+        const previouslyUsed = readVerifiedEntries().find(entry => entry.txId === signature);
+        if (previouslyUsed) {
+          // Recover if verification was saved before the pending request could be removed.
+          if (previouslyUsed.token === token.token && previouslyUsed.walletAddress === token.walletAddress) {
+            writeJson(tokensFile, tokens.filter(entry => entry !== token));
+          }
+          return null;
+        }
+
+        upsertVerifiedWallet({ ...token, txId: signature, verifiedAt: now });
+        writeJson(tokensFile, tokens.filter(entry => entry !== token));
+        return token;
+      });
+
+      if (matched) {
+        console.log(`✅ Payment verified for Discord ID: ${matched.discordId} (Tx: ${signature})`);
+        broadcastPaymentConfirmed({
+          discordId: matched.discordId,
+          amount: matched.amount,
+          walletAddress: matched.walletAddress,
+          verifiedAt: new Date(now).toISOString(),
+          txId: signature,
+        });
+        processedSignatures.set(cacheKey, now);
+        return;
+      }
+    }
+    processedSignatures.set(cacheKey, now);
+  }
+}
+
 const checkForTransactions = async () => {
   if (checking) return;
   checking = true;
@@ -93,84 +181,12 @@ const checkForTransactions = async () => {
       if (now - checkedAt > 20 * 60 * 1000) processedSignatures.delete(signature);
     }
     const pending = readJson(tokensFile).filter(token => !token.verified && token.expiresAt > now);
-    if (!pending.length) return;
-    const earliestCreatedAt = Math.min(...pending.map(token =>
-      Number(token.createdAt) || Number(token.expiresAt) - 15 * 60 * 1000
-    ));
-
-    // Page through the full request window. Ten signatures can be exhausted
-    // during RPC outages or by unrelated transfers into the receiving wallet.
-    const signatures = [];
-    let before;
-    do {
-      const page = await connection.getSignaturesForAddress(RECEIVING_ADDRESS, { limit: 100, before }, 'confirmed');
-      if (!page.length) break;
-      signatures.push(...page);
-      before = page[page.length - 1].signature;
-      if (page.length < 100 || (page[page.length - 1].blockTime &&
-        page[page.length - 1].blockTime * 1000 < earliestCreatedAt - 1000)) break;
-    } while (signatures.length < 10000);
-
-    if (signatures.length >= 10000) {
-      console.warn('⚠️ Transaction scan reached 10000 signatures; pending payments need review.');
-    }
-
-    for (const sigInfo of signatures.reverse()) {
-      const signature = sigInfo.signature;
-      if (processedSignatures.has(signature)) continue;
-      if (sigInfo.err) {
-        processedSignatures.set(signature, now);
-        continue;
+    for (const token of pending) {
+      try {
+        await checkWalletTransactions(token, now);
+      } catch (error) {
+        console.error(`❌ Error checking transactions for ${token.walletAddress}:`, error);
       }
-      if (sigInfo.blockTime && sigInfo.blockTime * 1000 < earliestCreatedAt - 1000) {
-        processedSignatures.set(signature, now);
-        continue;
-      }
-
-      const txn = await connection.getParsedTransaction(signature, {
-        commitment: 'confirmed',
-        maxSupportedTransactionVersion: 0
-      });
-      if (!txn) continue;
-      if (txn.meta?.err || !txn.blockTime) {
-        processedSignatures.set(signature, now);
-        continue;
-      }
-
-      const instructions = txn.transaction.message.instructions;
-      for (const ix of instructions) {
-        if (ix.program === 'system' && ix.parsed && ix.parsed.type === 'transfer') {
-          const info = ix.parsed.info;
-
-          // If it's not transferred to our listening address, skip
-          if (info.destination !== RECEIVING_ADDRESS.toBase58()) continue;
-
-          const matched = withFileLock(tokensFile, () => {
-            const tokens = readJson(tokensFile);
-            const token = tokens.find(entry => matchesPaymentRequest(
-              entry, info, txn.blockTime * 1000, RECEIVING_ADDRESS.toBase58(), now
-            ));
-            if (!token) return null;
-            const previouslyUsed = readVerifiedEntries().some(entry => entry.txId === signature);
-            if (!previouslyUsed) {
-              upsertVerifiedWallet({ ...token, txId: signature, verifiedAt: now });
-            }
-            writeJson(tokensFile, tokens.filter(entry => entry !== token));
-            return previouslyUsed ? null : token;
-          });
-          if (matched) {
-            console.log(`✅ Payment verified for Discord ID: ${matched.discordId} (Tx: ${signature})`);
-            broadcastPaymentConfirmed({
-              discordId: matched.discordId,
-              amount: matched.amount,
-              walletAddress: matched.walletAddress,
-              verifiedAt: new Date(now).toISOString(),
-              txId: signature,
-            });
-          }
-        }
-      }
-      processedSignatures.set(signature, now);
     }
   } catch (error) {
     console.error("❌ Error checking transactions:", error);
@@ -193,5 +209,5 @@ server.listen(LISTENER_PORT, '127.0.0.1', () => {
   console.log(`📡 Listener API running on http://localhost:${LISTENER_PORT}`);
 });
 
-console.log(`🔍 Listener started: Watching ${RECEIVING_ADDRESS.toBase58()} for incoming SOL payments...`);
+console.log("🔍 Listener started: Watching pending verification wallets for SOL transfers...");
 console.log(`⏳ Polling every ${POLL_INTERVAL / 1000} seconds.`);

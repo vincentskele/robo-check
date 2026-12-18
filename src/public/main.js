@@ -29,7 +29,6 @@ document.addEventListener("DOMContentLoaded", function () {
         return;
     }
 
-    let receivingAddress = "";
     let accountToken = "";
     let linkedAccount = null;
     let confirmHandler = null;
@@ -313,7 +312,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 throw new Error(payload.error || response.statusText || 'Failed to generate verification.');
             }
 
-            const displayAddress = payload.receivingAddress || receivingAddress;
+            const displayAddress = payload.receivingAddress;
             pendingAdditionalWalletAddress = walletAddress;
             setAddWalletResult(`
                 <p><strong>Verification Generated</strong></p>
@@ -321,6 +320,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 <p>Send to wallet: <strong class="solana-address">${escapeHtml(displayAddress)}</strong></p>
                 <p>Expires at: <strong>${escapeHtml(new Date(payload.expiresAt).toLocaleString())}</strong></p>
                 <p>Please send the exact amount from <strong class="solana-address">${escapeHtml(walletAddress)}</strong> before expiration.</p>
+                ${displayAddress === walletAddress ? '<p>Send the SOL to your own wallet. You only pay the network transaction fee.</p>' : ''}
             `);
             setAddWalletStatus({
                 visible: true,
@@ -338,16 +338,6 @@ document.addEventListener("DOMContentLoaded", function () {
             setAddWalletResult(`<p>❌ ${escapeHtml(error.message)}</p>`);
         } finally {
             if (addWalletSubmitButton && !pendingAdditionalWalletAddress) addWalletSubmitButton.disabled = false;
-        }
-    }
-
-    async function fetchReceivingAddress() {
-        try {
-            const response = await fetch('/api/address');
-            const data = await response.json();
-            receivingAddress = data.address;
-        } catch (error) {
-            console.error("❌ Error fetching receiving address:", error);
         }
     }
 
@@ -426,7 +416,6 @@ document.addEventListener("DOMContentLoaded", function () {
         window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search);
     }
 
-    fetchReceivingAddress();
     loadAccount();
 
     verificationForm.addEventListener('submit', async function(e) {
@@ -481,7 +470,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            const displayAddress = payload.receivingAddress || receivingAddress;
+            const displayAddress = payload.receivingAddress;
             pendingWalletAddress = walletAddress;
             setResult(`
                 <p><strong>Verification Generated</strong></p>
@@ -489,6 +478,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 <p>Send to wallet: <strong class="solana-address">${escapeHtml(displayAddress)}</strong></p>
                 <p>Expires at: <strong>${escapeHtml(new Date(payload.expiresAt).toLocaleString())}</strong></p>
                 <p>Please send the exact amount from <strong class="solana-address">${escapeHtml(walletAddress)}</strong> before expiration.</p>
+                ${displayAddress === walletAddress ? '<p>Send the SOL to your own wallet. You only pay the network transaction fee.</p>' : ''}
             `);
         } catch (error) {
             setResult(`<p>❌ An error occurred: ${escapeHtml(error.message)}</p>`);

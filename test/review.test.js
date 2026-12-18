@@ -34,6 +34,12 @@ test('payment matching rejects wrong source, failed timing, and reused amounts',
   assert.equal(matchesPaymentRequest(entry, transfer, now + 20000, 'receiver', now), false);
   assert.equal(matchesPaymentRequest(entry, transfer, now, 'receiver', now + 20000), false);
   assert.equal(matchesPaymentRequest(entry, { ...transfer, lamports: 999 }, now, 'receiver', now), false);
+
+  const selfTransferEntry = { ...entry, receivingAddress: entry.walletAddress };
+  const selfTransfer = { ...transfer, destination: entry.walletAddress };
+  assert.equal(matchesPaymentRequest(selfTransferEntry, selfTransfer, now, entry.walletAddress, now), true);
+  assert.equal(matchesPaymentRequest(selfTransferEntry, transfer, now, entry.walletAddress, now), false);
+  assert.equal(matchesPaymentRequest(selfTransferEntry, { ...selfTransfer, source: 'wallet-B' }, now, entry.walletAddress, now), false);
 });
 
 test('unlinking a primary wallet promotes another linked wallet and blocks a second owner', () => {
@@ -73,6 +79,7 @@ test('payment requests require the matching Discord account or bot signature', a
       DISCORD_ACCOUNT_TOKEN_SECRET: accountSecret,
       DISCORD_CLIENT_ID: '123456789012345678',
       ROBO_CHECK_DATA_DIR: dataDir,
+      RECEIVING_ADDRESS: 'legacy-recipient',
     },
     stdio: 'ignore',
   });
@@ -120,8 +127,20 @@ test('payment requests require the matching Discord account or bot signature', a
     assert.equal(created.status, 200);
     const payment = await created.json();
     assert.match(payment.amount, /^0\.\d{8}$/);
-    assert.equal((await post(authenticatedHeaders)).status, 200);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'tokens.json'), 'utf8')).length, 1);
+    assert.equal(payment.receivingAddress, body.walletAddress);
+    const repeated = await post(authenticatedHeaders);
+    assert.equal(repeated.status, 200);
+    assert.deepEqual(await repeated.json(), payment);
+    const pending = JSON.parse(fs.readFileSync(path.join(dataDir, 'tokens.json'), 'utf8'));
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].receivingAddress, body.walletAddress);
+
+    // Requests already issued before the switch retain their original recipient.
+    pending[0].receivingAddress = 'legacy-recipient';
+    writeJsonAtomic(path.join(dataDir, 'tokens.json'), pending);
+    const legacy = await post(authenticatedHeaders);
+    assert.equal(legacy.status, 200);
+    assert.deepEqual(await legacy.json(), { ...payment, receivingAddress: 'legacy-recipient' });
     const wrongAccountPayload = { ...body, discordId: '999999999999999999' };
     assert.equal((await post(authenticatedHeaders, wrongAccountPayload)).status, 401);
 

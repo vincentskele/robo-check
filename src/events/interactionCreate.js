@@ -99,7 +99,12 @@ const {
           await interaction.editReply({
             content: `✅ **Verification request received!**\n` +
                      `📌 **Copy this amount:** ${data.amount} SOL\n` +
-                     `📩 **Send to:** \`${data.receivingAddress}\``
+                     `📩 **Send to:** \`${data.receivingAddress}\`\n` +
+                     `**Send from:** \`${walletAddress}\`\n` +
+                     (data.receivingAddress === walletAddress
+                       ? 'Send the SOL to your own wallet. You only pay the network transaction fee.\n'
+                       : '') +
+                     `**Expires:** <t:${Math.floor(data.expiresAt / 1000)}:R>`
           });
   
         } catch (error) {

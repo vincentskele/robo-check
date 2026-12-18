@@ -1,6 +1,6 @@
 # Robo-Check
 
-Robo-Check links a Solana wallet to a Discord account after a small, exact SOL transfer. It scans linked wallets for Solarians, publishes the holders page, and updates Discord roles.
+Robo-Check links a Solana wallet to a Discord account after a small, exact SOL transfer from the wallet to itself. The amount stays in the wallet and the user pays the network fee. It scans linked wallets for Solarians, publishes the holders page, and updates Discord roles.
 
 ## Setup
 
@@ -15,7 +15,7 @@ npm test
 npm start
 ```
 
-Set the Discord, Solana RPC, and receiving wallet values in `.env`. The Discord OAuth redirect URL must be `${BASE_URL}/auth/discord/callback`. Website users connect their Discord account before requesting a payment. The `/verify` bot command also creates payment requests.
+Set the Discord and Solana RPC values in `.env`. New requests use the wallet being verified as the recipient. `RECEIVING_ADDRESS` is optional and supports older pending requests. The Discord OAuth redirect URL must be `${BASE_URL}/auth/discord/callback`. Website users connect their Discord account before requesting a payment. The `/verify` bot command also creates payment requests.
 
 Runtime data lives in `src/data/verified.json`, `src/data/tokens.json`, and `src/data/holders.json`. Back up these files before moving the service. They are intentionally not tracked by Git. `ROBO_CHECK_DATA_DIR` can point to a different runtime data directory; `metadata.json` must be present there for holder generation.
 

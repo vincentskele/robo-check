@@ -25,8 +25,8 @@ const {
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// ✅ Address Configuration
-const RECEIVING_ADDRESS = process.env.RECEIVING_ADDRESS || "YourSolanaAddressHere";
+// Optional recipient for payment requests created before self-transfer verification.
+const RECEIVING_ADDRESS = process.env.RECEIVING_ADDRESS || null;
 
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || process.env.CLIENT_ID;
 const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || process.env.CLIENT_SECRET;
@@ -438,7 +438,7 @@ app.post('/payment-request', (req, res) => {
         return res.json({
             expiresAt: existingRequest.expiresAt,
             amount: existingRequest.amount,
-            receivingAddress: existingRequest.receivingAddress || RECEIVING_ADDRESS,
+            receivingAddress: existingRequest.receivingAddress || RECEIVING_ADDRESS || normalizedWalletAddress,
         });
     }
 
@@ -458,7 +458,7 @@ app.post('/payment-request', (req, res) => {
         createdAt: Date.now(),
         expiresAt,
         amount,
-        receivingAddress: RECEIVING_ADDRESS
+        receivingAddress: normalizedWalletAddress
     };
 
     // ✅ Read existing data
@@ -472,7 +472,7 @@ app.post('/payment-request', (req, res) => {
     res.json({
         expiresAt,
         amount,
-        receivingAddress: RECEIVING_ADDRESS
+        receivingAddress: normalizedWalletAddress
     });
     });
     } catch (error) {
