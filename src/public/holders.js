@@ -6,11 +6,35 @@ const detailTitleEl = document.getElementById('detailTitle');
 const detailSubtitleEl = document.getElementById('detailSubtitle');
 const detailBodyEl = document.getElementById('detailBody');
 const detailsPanelEl = document.querySelector('.details-panel');
+const holderLoginEl = document.getElementById('holderLogin');
+const holderLoginStatusEl = document.getElementById('holderLoginStatus');
+const holderDashboardEl = document.getElementById('holderDashboard');
+const voltToken = localStorage.getItem('token');
 
 let allHolders = [];
 let activeIndex = null;
 let sortMode = 'alpha';
 const discordNameMap = {};
+
+const showLogin = (message) => {
+  allHolders = [];
+  activeIndex = null;
+  for (const id of Object.keys(discordNameMap)) delete discordNameMap[id];
+  holderListEl.replaceChildren();
+  detailTitleEl.textContent = 'Select a holder';
+  detailSubtitleEl.textContent = '';
+  detailBodyEl.replaceChildren();
+  holderDashboardEl.hidden = true;
+  holderLoginStatusEl.textContent = message;
+  holderLoginEl.hidden = false;
+};
+
+const hasVoltSession = () => Boolean(voltToken) && localStorage.getItem('token') === voltToken;
+
+const voltRequest = (url) => fetch(url, {
+  headers: { Authorization: `Bearer ${voltToken}` },
+  cache: 'no-store',
+});
 const titleOrder = [
   'commander',
   'spy',
@@ -93,10 +117,10 @@ const createDiscordLink = (discordId) => {
 const resolveDiscordUsername = async (discordId) => {
   if (!discordId || discordNameMap[discordId]) return;
   try {
-    const response = await fetch(`/api/discord-username/${discordId}`);
+    const response = await voltRequest(`/api/discord-user/${encodeURIComponent(discordId)}`);
     if (!response.ok) return;
     const data = await response.json();
-    if (data?.username) {
+    if (hasVoltSession() && data?.username) {
       discordNameMap[discordId] = data.username;
     }
   } catch (error) {
@@ -107,6 +131,7 @@ const resolveDiscordUsername = async (discordId) => {
 const resolveDiscordNames = async (holders) => {
   const ids = [...new Set(holders.map((h) => h.discordId).filter(Boolean))];
   await Promise.all(ids.map((id) => resolveDiscordUsername(id)));
+  if (!hasVoltSession()) return;
   renderHolderList(getSortedHolders(allHolders));
   if (activeIndex !== null && allHolders[activeIndex]) {
     renderHolderDetails(allHolders[activeIndex]);
@@ -353,19 +378,29 @@ const applySearch = () => {
 };
 
 const loadHolders = async () => {
+  if (!hasVoltSession()) {
+    showLogin('Sign in to your Volt account to view verified holders.');
+    return;
+  }
   try {
-    const response = await fetch('/api/holders');
+    const response = await voltRequest('/api/verified-holders');
+    if (response.status === 401 || response.status === 403) {
+      showLogin('Sign in to your Volt account to view verified holders.');
+      return;
+    }
     if (!response.ok) {
       throw new Error('Failed to load holders');
     }
     const data = await response.json();
+    if (!hasVoltSession()) return;
     allHolders = Array.isArray(data) ? data : [];
     holderCountEl.textContent = `${allHolders.length} verified holder${allHolders.length === 1 ? '' : 's'}`;
     renderHolderList(getSortedHolders(allHolders));
+    holderLoginEl.hidden = true;
+    holderDashboardEl.hidden = false;
     resolveDiscordNames(allHolders);
   } catch (error) {
-    holderCountEl.textContent = 'Unable to load holders.';
-    holderListEl.innerHTML = '<div class="empty-state"><p>Could not fetch holders data.</p></div>';
+    showLogin('Unable to load verified holders. Please try again later.');
     console.error(error);
   }
 };
@@ -374,6 +409,20 @@ holderSearchEl.addEventListener('input', applySearch);
 holderSortEl.addEventListener('change', () => {
   sortMode = holderSortEl.value;
   applySearch();
+});
+
+window.addEventListener('storage', (event) => {
+  if (event.key === 'token' || event.key === null) {
+    showLogin('Checking your Volt session…');
+    window.location.reload();
+  }
+});
+
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) {
+    showLogin('Checking your Volt session…');
+    window.location.reload();
+  }
 });
 
 loadHolders();

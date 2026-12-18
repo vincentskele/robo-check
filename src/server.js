@@ -3,7 +3,6 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
 const { PublicKey } = require('@solana/web3.js');
 const { createAdminAccess } = require('./adminAccess');
 const { checkRoyalty, parseSalePrice } = require('./royalties');
@@ -220,16 +219,15 @@ app.use((req, res, next) => {
 
 // ✅ Serve Static Files
 const publicPath = path.resolve(__dirname, 'public');
+// The holders directory is served by Volt so its existing login can be used.
+app.get(['/holders', '/holders.html'], (req, res) => {
+    res.redirect('https://volt.solarians.world/verified-holders');
+});
 app.use(express.static(publicPath));
 
 // ✅ Serve `index.html` as the default route
 app.get('/', (req, res) => {
     res.sendFile(path.join(publicPath, 'index.html'));
-});
-
-// ✅ Serve holders dashboard
-app.get('/holders', (req, res) => {
-    res.sendFile(path.join(publicPath, 'holders.html'));
 });
 
 app.get('/admin', (req, res) => {
@@ -332,30 +330,12 @@ app.get('/api/address', (req, res) => {
     console.log(`📡 Served address: ${RECEIVING_ADDRESS}`);
 });
 
-// ✅ Resolve Discord username by ID
-app.get('/api/discord-username/:id', async (req, res) => {
-    const { id } = req.params;
-    if (!DISCORD_BOT_TOKEN) {
-        return res.status(500).json({ error: 'Discord bot token not configured.' });
-    }
-    try {
-        const userResponse = await fetch(`https://discord.com/api/v10/users/${id}`, {
-            headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` }
-        });
-        if (!userResponse.ok) {
-            return res.status(404).json({ error: 'User not found.' });
-        }
-        const user = await userResponse.json();
-        return res.json({ username: user.username });
-    } catch (error) {
-        console.error('❌ Error resolving Discord username:', error);
-        return res.status(500).json({ error: 'Failed to resolve username.' });
-    }
+app.get(['/api/holders', '/api/discord-username/:id'], (req, res) => {
+    res.status(401).json({ error: 'Sign in to Volt to view verified holders.' });
 });
 
 // ✅ Path to `tokens.json` (inside `src/data/`)
 const tokensFile = path.join(dataDir, 'tokens.json');
-const voltDbFile = path.resolve(__dirname, '..', '..', 'volt', 'points.db');
 
 // ✅ Ensure the `data/` Directory Exists
 if (!fs.existsSync(dataDir)) {
@@ -383,7 +363,7 @@ const readTokens = () => {
 };
 
 
-// Admin data is protected independently of the public holders page.
+// Admin data is protected independently of the Volt holders page.
 app.get('/api/admin/overview', requireAdmin, (req, res) => {
     try {
         const accounts = buildVerifiedAccountIndex(readVerifiedEntries());
@@ -455,36 +435,6 @@ app.post('/api/admin/logout', (req, res) => {
 // ✅ Helper Function to Write Tokens Safely
 const writeTokens = (tokens) => {
     writeJsonAtomic(tokensFile, tokens);
-};
-
-const readVoltUsernameMap = () => {
-    try {
-        if (!fs.existsSync(voltDbFile)) {
-            return new Map();
-        }
-
-        const raw = execFileSync(
-            'sqlite3',
-            [
-                voltDbFile,
-                '-json',
-                `SELECT userID, username
-                 FROM economy
-                 WHERE username IS NOT NULL
-                   AND TRIM(username) != ''`
-            ],
-            { encoding: 'utf8' }
-        );
-        const rows = raw ? JSON.parse(raw) : [];
-        return new Map(
-            (Array.isArray(rows) ? rows : [])
-                .filter((row) => row && row.userID && row.username)
-                .map((row) => [normalizeDiscordId(row.userID), String(row.username).trim()])
-        );
-    } catch (error) {
-        console.error('❌ Error reading Volt usernames:', error);
-        return new Map();
-    }
 };
 
 // ✅ Function to Generate a Small Random SOL Amount
@@ -676,30 +626,6 @@ app.delete('/api/account/wallet/:walletAddress', requireDiscordAccountAuth, (req
         return res.status(400).json({ error: error.message || 'Failed to unlink wallet.' });
     }
 });
-
-// ✅ API endpoint to return holders data
-app.get('/api/holders', (req, res) => {
-    try {
-        const holders = readHolders();
-        const accountMap = new Map();
-        Array.from(buildVerifiedAccountIndex(readVerifiedEntries()).values()).forEach((account) => {
-            accountMap.set(normalizeDiscordId(account.discordId), account);
-        });
-        const voltUsernameMap = readVoltUsernameMap();
-        return res.json(holders.map((holder) => ({
-            ...holder,
-            walletAddress: accountMap.get(normalizeDiscordId(holder?.discordId))?.walletAddress || holder?.walletAddress || null,
-            primaryWalletAddress: accountMap.get(normalizeDiscordId(holder?.discordId))?.primaryWalletAddress || holder?.walletAddress || null,
-            wallets: accountMap.get(normalizeDiscordId(holder?.discordId))?.wallets || holder?.wallets || [],
-            twitterHandle: accountMap.get(normalizeDiscordId(holder?.discordId))?.twitterHandle || holder?.twitterHandle || null,
-            voltUsername: voltUsernameMap.get(normalizeDiscordId(holder?.discordId)) || null
-        })));
-    } catch (error) {
-        console.error("❌ Error reading holders.json:", error);
-        return res.status(500).json({ error: "Failed to read holders data" });
-    }
-});
-
 
 // ✅ Start the Server
 app.listen(PORT, () => {

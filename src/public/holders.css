@@ -113,6 +113,21 @@ a:hover {
   padding: 16px;
 }
 
+[hidden] {
+  display: none !important;
+}
+
+.login-panel {
+  max-width: 600px;
+  margin: 20px auto;
+  padding: 24px;
+  line-height: 1.8;
+}
+
+.login-panel .ghost-link {
+  display: inline-block;
+}
+
 .panel-header {
   display: flex;
   flex-wrap: wrap;

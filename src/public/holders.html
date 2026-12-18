@@ -4,24 +4,30 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Robo-Check Holders</title>
-  <link rel="stylesheet" href="holders.css">
-  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/verified-holders/assets/holders.css">
+  <link rel="icon" type="image/png" href="/verified-holders/assets/favicon.png">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <img class="brand-mark" src="/logo.gif" alt="Robo-Check logo">
+      <img class="brand-mark" src="/verified-holders/assets/logo.gif" alt="Robo-Check logo">
       <div>
         <p class="brand-title">Robo-Check</p>
         <p class="brand-sub">Verified Solarian Holders</p>
       </div>
     </div>
     <div class="topbar-actions">
-      <a class="ghost-link" href="/">Verification</a>
+      <a class="ghost-link" href="https://verify.solarians.world">Verification</a>
     </div>
   </header>
 
-  <main class="layout">
+  <section class="panel login-panel" id="holderLogin" aria-live="polite">
+    <h1>Verified Holders</h1>
+    <p id="holderLoginStatus">Checking your Volt session…</p>
+    <a class="ghost-link" href="/">Volt Dashboard</a>
+  </section>
+
+  <main class="layout" id="holderDashboard" hidden>
     <section class="panel holders-panel" aria-label="Verified holders list">
       <div class="panel-header">
         <div>
@@ -58,9 +64,9 @@
 
   <footer class="footer">
     <p>© 2026 Robo-Check Verify | Powered by RoboDAO.</p>
-    <p><a href="https://volt.solarians.world">Volt Dashboard</a></p>
+    <p><a href="/">Volt Dashboard</a></p>
   </footer>
 
-  <script src="holders.js"></script>
+  <script src="/verified-holders/assets/holders.js"></script>
 </body>
 </html>
