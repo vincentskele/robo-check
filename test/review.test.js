@@ -144,6 +144,35 @@ test('payment requests require the matching Discord account or bot signature', a
     const wrongAccountPayload = { ...body, discordId: '999999999999999999' };
     assert.equal((await post(authenticatedHeaders, wrongAccountPayload)).status, 401);
 
+    // The linked-wallet response distinguishes empty, unscanned, and populated wallets.
+    const walletAddresses = [body.walletAddress, '22222222222222222222222222222222', '33333333333333333333333333333333'];
+    writeJsonAtomic(path.join(dataDir, 'verified.json'), walletAddresses.map((walletAddress, index) => ({
+      discordId: body.discordId, walletAddress, verifiedAt: 100, isPrimary: index === 0,
+    })));
+    const accountTokenPayload = Buffer.from(JSON.stringify({ discordId: body.discordId, exp: Date.now() + 60000 })).toString('base64url');
+    const accountTokenSignature = crypto.createHmac('sha256', accountSecret).update(accountTokenPayload).digest('base64url');
+    const getAccount = async () => {
+      const response = await fetch(`${baseUrl}/api/account`, {
+        headers: { Authorization: `Bearer ${accountTokenPayload}.${accountTokenSignature}` },
+      });
+      assert.equal(response.status, 200);
+      return new Map((await response.json()).wallets.map(wallet => [wallet.walletAddress, wallet.solarians]));
+    };
+    assert.equal((await getAccount()).get(walletAddresses[0]), null);
+    const solarian = { mint: 'mint-A', name: 'Solarian #1', image: null, title: 'Pilot' };
+    writeJsonAtomic(path.join(dataDir, 'wallet-holdings.json'), [{
+      discordId: body.discordId,
+      wallets: [
+        { walletAddress: walletAddresses[0], verifiedAt: 100, solarians: [solarian] },
+        { walletAddress: walletAddresses[1], verifiedAt: 100, solarians: [] },
+        { walletAddress: walletAddresses[2], verifiedAt: 99, solarians: [solarian] },
+      ],
+    }]);
+    const accountWallets = await getAccount();
+    assert.deepEqual(accountWallets.get(walletAddresses[0]), [solarian]);
+    assert.deepEqual(accountWallets.get(walletAddresses[1]), []);
+    assert.equal(accountWallets.get(walletAddresses[2]), null, 'ignore results from a previous link');
+
     const oauth = await fetch(`${baseUrl}/auth/discord`, { redirect: 'manual' });
     const redirect = new URL(oauth.headers.get('location'));
     assert.ok(redirect.searchParams.get('state'));

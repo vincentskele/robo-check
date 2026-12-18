@@ -12,6 +12,7 @@ const { writeJsonAtomic, withFileLock } = require('./atomicJson');
 const {
     dataDir,
     readHolders,
+    readWalletHoldings,
     readVerifiedEntries,
     buildVerifiedAccountIndex,
     normalizeDiscordId,
@@ -160,14 +161,19 @@ function buildAccountResponse(discordId) {
     const normalizedDiscordId = normalizeDiscordId(discordId);
     const account = getAccountByDiscordId(normalizedDiscordId, readVerifiedEntries());
     const holder = getHolderByDiscordId(normalizedDiscordId);
+    const scannedWallets = readWalletHoldings().find(entry => String(entry.discordId) === normalizedDiscordId)?.wallets || [];
+    const wallets = Array.isArray(account?.wallets)
+        ? account.wallets
+        : (holder?.walletAddress ? [{ walletAddress: holder.walletAddress, isPrimary: true }] : []);
     return {
         discordId: normalizedDiscordId,
         twitterHandle: account?.twitterHandle || holder?.twitterHandle || null,
         walletAddress: account?.walletAddress || holder?.walletAddress || null,
         primaryWalletAddress: account?.primaryWalletAddress || holder?.walletAddress || null,
-        wallets: Array.isArray(account?.wallets)
-            ? account.wallets
-            : (holder?.walletAddress ? [{ walletAddress: holder.walletAddress, isPrimary: true }] : []),
+        wallets: wallets.map(wallet => {
+            const scanned = scannedWallets.find(entry => entry.walletAddress === wallet.walletAddress && entry.verifiedAt === wallet.verifiedAt);
+            return { ...wallet, solarians: Array.isArray(scanned?.solarians) ? scanned.solarians : null };
+        }),
         holderTokens: Array.isArray(holder?.tokens) ? holder.tokens.length : 0,
     };
 }

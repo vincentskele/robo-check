@@ -8,9 +8,11 @@ const { HolderSubscriptions, TOKEN_PROGRAM } = require('./holderSubscriptions');
 const {
   dataDir,
   holdersFile,
+  walletHoldingsFile,
   buildVerifiedAccountIndex,
   readVerifiedEntries,
   readHolders,
+  readWalletHoldings,
 } = require('./accountStore');
 
 const { solariansMintList } = require('./data/solarians-mintlist.json');
@@ -124,9 +126,29 @@ function buildHolder(account, walletTokens, metadata) {
   };
 }
 
-function publishHolders(holders, previous = readHolders()) {
-  holders.sort((left, right) => String(left.discordId).localeCompare(String(right.discordId)));
-  if (JSON.stringify(holders) !== JSON.stringify(previous)) writeJsonAtomic(holdersFile, holders);
+function buildWalletHoldings(account, walletTokens, metadata) {
+  return {
+    discordId: account.discordId,
+    wallets: account.wallets.map(wallet => ({
+      walletAddress: wallet.walletAddress,
+      verifiedAt: wallet.verifiedAt,
+      solarians: [...walletTokens.get(wallet.walletAddress)].sort().map(mint => {
+        const details = metadata[mint] || {};
+        const attributes = Array.isArray(details.attributes) ? details.attributes : [];
+        return {
+          mint,
+          name: details.name || 'Solarian',
+          image: details.image || null,
+          title: attributes.find(attribute => String(attribute?.trait_type).toLowerCase() === 'title')?.value || null,
+        };
+      }),
+    })),
+  };
+}
+
+function publishAccountSnapshot(file, records, previous) {
+  records.sort((left, right) => String(left.discordId).localeCompare(String(right.discordId)));
+  if (JSON.stringify(records) !== JSON.stringify(previous)) writeJsonAtomic(file, records);
 }
 
 function syncWallets(accounts) {
@@ -162,10 +184,14 @@ async function refreshPriorityAccounts(priorityResults = new Map(), metadata) {
       if (walletSignature(latestAccount) !== signature) continue;
       const allResults = new Map(wallets.map(wallet => [wallet, results.get(wallet) || cachedWalletTokens.get(wallet)]));
       const holder = latestAccount ? buildHolder(latestAccount, allResults, metadata ||= readMetadata()) : null;
+      const previousWalletHoldings = readWalletHoldings();
+      const holdings = previousWalletHoldings.filter(entry => String(entry.discordId) !== id);
+      if (latestAccount) holdings.push(buildWalletHoldings(latestAccount, allResults, metadata));
+      publishAccountSnapshot(walletHoldingsFile, holdings, previousWalletHoldings);
       const previous = readHolders();
       const holders = previous.filter(entry => String(entry.discordId) !== id);
       if (holder) holders.push(holder);
-      publishHolders(holders, previous);
+      publishAccountSnapshot(holdersFile, holders, previous);
       if (signature) knownAccounts.set(id, signature);
       else knownAccounts.delete(id);
       retryAfter.delete(id);
@@ -223,7 +249,10 @@ async function generateHoldersList() {
   const latestAccounts = readAccounts();
   const previousHolders = readHolders();
   const previous = new Map(previousHolders.map(holder => [String(holder.discordId), holder]));
+  const previousWalletHoldings = readWalletHoldings();
+  const previousHoldings = new Map(previousWalletHoldings.map(entry => [String(entry.discordId), entry]));
   const holders = [];
+  const holdings = [];
   const completedAccounts = [];
   for (const [id, account] of latestAccounts) {
     // Preserve an existing holder if a newly changed wallet has not been checked yet.
@@ -231,14 +260,17 @@ async function generateHoldersList() {
     if (!account.wallets.every(wallet => walletTokens.has(wallet.walletAddress)) ||
         (signature !== walletSignature(accounts.get(id)) && signature !== knownAccounts.get(id))) {
       if (previous.has(id)) holders.push(previous.get(id));
+      if (previousHoldings.has(id)) holdings.push(previousHoldings.get(id));
       continue;
     }
     const holder = buildHolder(account, walletTokens, metadata);
     if (holder) holders.push(holder);
+    holdings.push(buildWalletHoldings(account, walletTokens, metadata));
     completedAccounts.push([id, signature]);
   }
 
-  publishHolders(holders, previousHolders);
+  publishAccountSnapshot(walletHoldingsFile, holdings, previousWalletHoldings);
+  publishAccountSnapshot(holdersFile, holders, previousHolders);
   const latestWallets = syncWallets(latestAccounts);
   for (const [wallet, mints] of walletTokens) {
     if (!latestWallets.has(wallet)) continue;

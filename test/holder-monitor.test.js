@@ -160,6 +160,7 @@ function fixture(rpc, entries, das = false) {
   return {
     get logs() { return logs; },
     read: () => JSON.parse(fs.readFileSync(file, 'utf8')),
+    walletHoldings: () => JSON.parse(fs.readFileSync(path.join(dataDir, 'wallet-holdings.json'), 'utf8')),
     monitoring: () => {
       const statusFile = path.join(dataDir, 'holder-status.json');
       return fs.existsSync(statusFile) ? JSON.parse(fs.readFileSync(statusFile, 'utf8')) : null;
@@ -180,6 +181,8 @@ function fixture(rpc, entries, das = false) {
 const entry = (walletAddress, discordId, isPrimary = true) => ({ walletAddress, discordId, isPrimary, verifiedAt: 1, verified: true });
 const owned = (mint, tokenAccount = address()) => ({ mint, tokenAccount });
 const tokensOf = (fixture, id) => fixture.read().find(holder => holder.discordId === id)?.tokens.map(token => token.mint) || [];
+const walletSolarians = (fixture, id, wallet) => fixture.walletHoldings()
+  .find(account => account.discordId === id)?.wallets.find(entry => entry.walletAddress === wallet)?.solarians;
 
 test('live holder scanner filters changes, deduplicates transfers, handles closure, preserves multi-wallet holdings, and recovers reconnects', { timeout: 120000 }, async () => {
   const rpc = await mockRpc();
@@ -192,6 +195,10 @@ test('live holder scanner filters changes, deduplicates transfers, handles closu
   const scanner = fixture(rpc, entries);
   try {
     await eventually(() => tokensOf(scanner, '1').length === 2 && rpc.watching('account', tokenA.tokenAccount), 'initial ownership and subscriptions');
+    assert.deepEqual(walletSolarians(scanner, '1', a).map(token => token.mint), [mintA]);
+    assert.deepEqual(walletSolarians(scanner, '1', b).map(token => token.mint), [mintB]);
+    assert.equal(walletSolarians(scanner, '1', a)[0].name, 'Sol A');
+    assert.deepEqual(walletSolarians(scanner, '2', c), []);
     await eventually(() => (scanner.logs.match(/Holders list checked/g) || []).length >= 2, 'startup reconciliation');
     await eventually(() => scanner.monitoring()?.subscriptions.healthy && scanner.monitoring()?.lastFullScan, 'admin monitoring status');
     assert.equal(scanner.monitoring().lastScanMethod, 'wallets');
@@ -211,6 +218,9 @@ test('live holder scanner filters changes, deduplicates transfers, handles closu
     await eventually(() => tokensOf(scanner, '1').length === 1 && tokensOf(scanner, '2').length === 1, 'transfer publication');
     assert.deepEqual(tokensOf(scanner, '1'), [mintB]);
     assert.deepEqual(tokensOf(scanner, '2'), [mintA]);
+    assert.deepEqual(walletSolarians(scanner, '1', a), []);
+    assert.deepEqual(walletSolarians(scanner, '1', b).map(token => token.mint), [mintB]);
+    assert.deepEqual(walletSolarians(scanner, '2', c).map(token => token.mint), [mintA]);
     assert.deepEqual([...rpc.requests].sort(), [a, c].sort(), 'only the two affected wallets were read once');
     await eventually(() => rpc.watching('account', received.tokenAccount) && !rpc.watching('account', tokenA.tokenAccount), 'token watches updated');
 
@@ -241,6 +251,7 @@ test('live holder scanner filters changes, deduplicates transfers, handles closu
     rpc.disconnect();
     await eventually(() => tokensOf(scanner, '2').length === 0 && rpc.watching('program', c), 'reconnect reconciliation');
     assert.deepEqual(tokensOf(scanner, '1'), [mintB]);
+    assert.deepEqual(walletSolarians(scanner, '1', b).map(token => token.mint), [mintB]);
 
     // A failed read may never revoke a holder. The dirty wallet must retry
     // even if no further blockchain notification arrives.
@@ -253,6 +264,7 @@ test('live holder scanner filters changes, deduplicates transfers, handles closu
     assert.deepEqual(tokensOf(scanner, '1'), [mintB]);
     rpc.failures.delete(b);
     await eventually(() => tokensOf(scanner, '1').length === 0, 'automatic retry and revocation', 40000);
+    assert.deepEqual(walletSolarians(scanner, '1', b), []);
 
     // New link and unlink update the file and subscription set without waiting
     // for the hourly scan.
@@ -261,6 +273,8 @@ test('live holder scanner filters changes, deduplicates transfers, handles closu
     scanner.writeEntries([...entries.filter(e => e.walletAddress !== b), entry(d, '3')]);
     await eventually(() => tokensOf(scanner, '1').length === 0 && tokensOf(scanner, '3').length === 1 &&
       rpc.watching('program', d) && !rpc.watching('program', b), 'link and unlink');
+    assert.equal(walletSolarians(scanner, '1', b), undefined);
+    assert.deepEqual(walletSolarians(scanner, '3', d).map(token => token.mint), [mintA]);
   } catch (error) {
     console.error(scanner.logs);
     throw error;
@@ -322,6 +336,8 @@ test('large wallet sets retain the 9,900-mint DAS batch path and catch transfers
   const scanner = fixture(rpc, wallets.map((wallet, i) => entry(wallet, String(i + 1))), true);
   try {
     await eventually(() => tokensOf(scanner, '1').length === 1 && rpc.watching('account', tokenAccount), 'batched snapshot', 20000);
+    assert.deepEqual(walletSolarians(scanner, '1', a).map(token => token.mint), [mintA]);
+    assert.deepEqual(walletSolarians(scanner, '2', b), []);
     assert.deepEqual(rpc.batches.slice(0, 10).map(batch => batch.length), [...Array(9).fill(1000), 900]);
     assert.equal(new Set(rpc.batches.slice(0, 10).flat()).size, 9900);
     assert.deepEqual(rpc.requests, []);
@@ -332,6 +348,8 @@ test('large wallet sets retain the 9,900-mint DAS batch path and catch transfers
     assert.equal(rpc.accountEvent(tokenAccount), 1);
     assert.equal(rpc.programEvent(b, mintA, 1, newAccount), 1);
     await eventually(() => tokensOf(scanner, '1').length === 0 && tokensOf(scanner, '2').length === 1, 'batched holders transferred');
+    assert.deepEqual(walletSolarians(scanner, '1', a), []);
+    assert.deepEqual(walletSolarians(scanner, '2', b).map(token => token.mint), [mintA]);
     assert.deepEqual([...rpc.requests].sort(), [a, b].sort());
   } catch (error) {
     console.error(scanner.logs);

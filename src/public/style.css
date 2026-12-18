@@ -26,7 +26,8 @@
 
 body {
   margin: 0;
-  padding: 20px;
+  --page-gutter: 20px;
+  padding: var(--page-gutter) var(--page-gutter) 0;
   background-color: var(--bg-dark);
   color: var(--text-primary);
   font-family: 'Press Start 2P', sans-serif;
@@ -175,6 +176,7 @@ select {
 
 .field-row input[type="text"] {
   flex: 1;
+  min-width: 0;
   margin-bottom: 0;
 }
 
@@ -283,6 +285,86 @@ button:hover {
   color: #fedca8;
 }
 
+.wallet-solarians {
+  margin-top: 12px;
+  border: 1px solid #7887af;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.14);
+  font: 14px/1.45 system-ui, sans-serif;
+  letter-spacing: normal;
+  text-shadow: none;
+  text-transform: none;
+}
+
+.wallet-solarians summary {
+  padding: 10px 12px;
+  color: #dce2f2;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wallet-solarians.has-solarians summary {
+  color: #a8efb3;
+}
+
+.wallet-solarians summary:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.wallet-solarians summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.wallet-solarians-content {
+  padding: 0 12px 12px;
+  color: #dce2f2;
+}
+
+.wallet-solarians-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.wallet-solarian {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid #7887af;
+  border-radius: 6px;
+  background: var(--bg-dark);
+  color: #fedca8;
+  text-align: center;
+  text-shadow: none;
+  overflow-wrap: anywhere;
+}
+
+.wallet-solarian:hover {
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.wallet-solarian img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 4px;
+  image-rendering: pixelated;
+}
+
+.wallet-solarian-name {
+  font-weight: 600;
+}
+
+.wallet-solarian-title {
+  font-size: 12px;
+  color: #dce2f2;
+}
+
 .wallet-card-actions {
   display: flex;
   gap: 10px;
@@ -307,6 +389,8 @@ button:hover {
 
 .confirm-dialog {
   width: min(100%, 520px);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
   background: var(--bg-content);
   border-radius: 12px;
   padding: 24px;
@@ -333,48 +417,135 @@ button:hover {
   color: var(--text-primary);
 }
 
-.add-wallet-status {
-  margin: 14px 0 4px;
-  padding: 12px;
-  border: 2px solid rgba(127, 143, 189, 0.45);
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.14);
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.verification-dialog {
+  width: min(520px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: 24px;
+  border: 2px solid #7f8fbd;
+  border-radius: 12px;
+  background: var(--bg-content);
+  color: #fff;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  text-align: center;
+  font: 16px/1.5 system-ui, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  text-shadow: none;
 }
 
-.add-wallet-spinner {
-  width: 18px;
-  height: 18px;
-  border: 3px solid rgba(255, 255, 255, 0.22);
-  border-top-color: var(--accent);
+.verification-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.verification-icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 20px;
   border-radius: 50%;
-  animation: add-wallet-spin 0.8s linear infinite;
-  flex-shrink: 0;
+  font-size: 36px;
+  font-weight: bold;
 }
 
-.add-wallet-status.is-complete .add-wallet-spinner {
-  animation: none;
-  border-color: #7ad66f;
-  position: relative;
+.verification-icon.loading {
+  border: 5px solid rgba(255, 255, 255, 0.18);
+  border-top-color: var(--accent);
+  border-right-color: var(--accent);
+  animation: verification-spin 0.8s linear infinite;
 }
 
-.add-wallet-status.is-complete .add-wallet-spinner::after {
-  content: "";
-  position: absolute;
-  left: 4px;
-  top: 0px;
-  width: 5px;
-  height: 10px;
-  border: solid #7ad66f;
-  border-width: 0 3px 3px 0;
-  transform: rotate(45deg);
+.verification-icon.success {
+  background: #263f34;
+  border: 2px solid #8be69a;
+  color: #8be69a;
 }
 
-@keyframes add-wallet-spin {
+.verification-icon.error {
+  background: #513638;
+  border: 2px solid #ffad9b;
+  color: #ffad9b;
+}
+
+.verification-dialog h2 {
+  color: var(--accent);
+  font-family: 'Press Start 2P', sans-serif;
+  font-size: clamp(14px, 3.8vw, 19px);
+  line-height: 1.6;
+  margin: 0 0 12px;
+}
+
+.verification-icon.success + .verification-status h2 {
+  color: #a8efb3;
+}
+
+.verification-status p {
+  margin: 0 0 20px;
+}
+
+.verification-payment {
+  background: rgba(0, 0, 0, 0.23);
+  border: 1px solid #7f8fbd;
+  padding: 16px;
+  margin: 0 0 20px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.verification-payment dl,
+.verification-payment p {
+  margin: 0;
+}
+
+.verification-payment dl + p {
+  margin-top: 12px;
+}
+
+.verification-payment dt {
+  color: #dadfed;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.verification-payment dd {
+  margin: 0 0 12px;
+}
+
+.verification-payment dd:last-child {
+  margin-bottom: 0;
+}
+
+.verification-payment .verification-amount {
+  color: #ffcd91;
+  font-size: 24px;
+  font-weight: 700;
+  user-select: all;
+}
+
+.verification-payment .solana-address {
+  font: 14px/1.5 ui-monospace, monospace;
+}
+
+.verification-icon.success ~ button {
+  background: #8be69a;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+  transform: none;
+}
+
+@keyframes verification-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .verification-icon.loading {
+    animation: none;
+  }
 }
 
 /* --------------------------------------------------
@@ -388,13 +559,26 @@ button:hover {
   border-radius: 10px;
   box-shadow: 0 6px 8px rgba(0, 0, 0, 0.2);
   text-align: center;
+  margin-bottom: 20px;
+  font: 15px/1.5 system-ui, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  text-shadow: none;
+}
+
+#verificationResult p {
+  margin: 0;
+}
+
+#verificationResult p + p {
+  margin-top: 6px;
 }
 
 /* Responsive adjustments for small screens */
 @media (max-width: 480px) {
   body {
     font-size: 10px; /* Slightly smaller font for readability */
-    padding: 10px;
+    --page-gutter: 10px;
   }
 
   h1 {
@@ -467,10 +651,7 @@ footer {
   color: var(--text-primary);
   text-align: center;
   padding: 0.8rem 0;
-  width: 100vw;
-  position: fixed;
-  bottom: 0;
-  left: 0;
+  width: calc(100% + 2 * var(--page-gutter));
   display: flex;
   flex-direction: column;
   margin-top: auto; /* Pushes the footer down */

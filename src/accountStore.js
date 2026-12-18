@@ -5,6 +5,7 @@ const { writeJsonAtomic, withFileLock } = require('./atomicJson');
 const dataDir = process.env.ROBO_CHECK_DATA_DIR || path.join(__dirname, 'data');
 const verifiedFile = path.join(dataDir, 'verified.json');
 const holdersFile = path.join(dataDir, 'holders.json');
+const walletHoldingsFile = path.join(dataDir, 'wallet-holdings.json');
 
 function ensureJsonFile(filePath, defaultValue = []) {
   if (!fs.existsSync(filePath)) {
@@ -367,9 +368,16 @@ function readHolders() {
   return readJsonFile(holdersFile, []);
 }
 
+function readWalletHoldings() {
+  if (!fs.existsSync(walletHoldingsFile)) return [];
+  return readJsonFile(walletHoldingsFile, []);
+}
+
 module.exports = {
   dataDir,
   holdersFile,
+  walletHoldingsFile,
+  readWalletHoldings,
   readHolders,
   readJsonFile,
   readVerifiedEntries,

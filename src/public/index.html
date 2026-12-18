@@ -36,6 +36,8 @@
     <button type="submit">Generate Verification</button>
   </form>
 
+  <div id="verificationResult" class="hidden" role="status"></div>
+
   <section id="linkedWalletsPanel" class="account-panel hidden">
     <div class="account-panel-header">
       <h2>Linked Wallets</h2>
@@ -67,10 +69,6 @@
       <label for="addWalletAddressInput">Solana Wallet</label>
       <input type="text" id="addWalletAddressInput" name="addWalletAddressInput" placeholder="Paste wallet address">
       <div id="addWalletResult" class="add-wallet-result hidden" aria-live="polite"></div>
-      <div id="addWalletStatus" class="add-wallet-status hidden" aria-live="polite">
-        <div class="add-wallet-spinner" aria-hidden="true"></div>
-        <div id="addWalletStatusText">Waiting for payment...</div>
-      </div>
       <div class="confirm-actions">
         <button type="button" id="addWalletSubmitButton">Generate Verification</button>
         <button type="button" id="addWalletCloseButton" class="secondary-button">Close</button>
@@ -78,13 +76,22 @@
     </div>
   </div>
 
-  <div id="verificationResult"></div>
+  <dialog id="verificationDialog" class="verification-dialog" aria-labelledby="verificationTitle">
+    <div id="verificationIcon" class="verification-icon" aria-hidden="true"></div>
+    <div class="verification-status" role="status">
+      <h2 id="verificationTitle">Creating verification</h2>
+      <p id="verificationMessage"></p>
+    </div>
+    <div id="verificationPayment" class="verification-payment hidden"></div>
+    <button type="button" id="verificationCloseButton" class="secondary-button">Close</button>
+  </dialog>
+
   <script src="main.js"></script>
-</body>
 
 <footer>
   <p>© 2025 Robo-Check Verify |  Powered by RoboDAO.</p>
   <p><a href="https://volt.solarians.world">Click here to go to the Volt Dashboard!</a></p>
 </footer>
+</body>
 
 </html>
