@@ -1,9 +1,4 @@
-const {
-    ModalBuilder,
-    TextInputBuilder,
-    TextInputStyle,
-    ActionRowBuilder,
-  } = require('discord.js');
+  const verifyCommand = require('../commands/verify');
   const crypto = require('crypto');
 
   
@@ -16,35 +11,7 @@ const {
   module.exports = async function (interaction, client) {
     if (interaction.isChatInputCommand()) {
       if (interaction.commandName === 'verify') {
-        console.log("✅ /verify command triggered!");
-  
-        const modal = new ModalBuilder()
-          .setCustomId('verificationModal')
-          .setTitle('Verification Form');
-  
-        modal.addComponents(
-          new ActionRowBuilder().addComponents(
-            new TextInputBuilder()
-              .setCustomId('twitter')
-              .setLabel('X username')
-              .setStyle(TextInputStyle.Short)
-              .setRequired(true)
-          ),
-          new ActionRowBuilder().addComponents(
-            new TextInputBuilder()
-              .setCustomId('wallet')
-              .setLabel('Solana Wallet Address')
-              .setStyle(TextInputStyle.Short)
-              .setRequired(true)
-          )
-        );
-  
-        try {
-          await interaction.showModal(modal);
-          console.log("✅ Modal displayed successfully!");
-        } catch (error) {
-          console.error("❌ Error displaying modal:", error);
-        }
+        return verifyCommand.execute(interaction);
       }
     }
   
@@ -53,8 +20,8 @@ const {
         console.log("✅ Modal submission received!");
   
         const discordId = interaction.user.id;
-        let twitterHandle = interaction.fields.getTextInputValue('twitter').replace(/@/g, '');
-        const walletAddress = interaction.fields.getTextInputValue('wallet');
+        const twitterHandle = interaction.fields.getTextInputValue('twitter').trim().replace(/^@+/, '');
+        const walletAddress = interaction.fields.getTextInputValue('wallet').trim();
   
         console.log(`📡 Validating wallet address: ${walletAddress}`);
   
@@ -88,12 +55,13 @@ const {
             body: JSON.stringify({ discordId, twitterHandle, walletAddress })
           });
   
-          if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(`Server returned ${response.status}: ${errorText}`);
-          }
-  
           const data = await response.json();
+          if (!response.ok) {
+            if ([400, 409, 503].includes(response.status) && typeof data.error === 'string') {
+              return await interaction.editReply({ content: `❌ ${data.error}`, allowedMentions: { parse: [] } });
+            }
+            throw new Error(`Server returned ${response.status}`);
+          }
           console.log("✅ Received API response:", data);
   
           await interaction.editReply({

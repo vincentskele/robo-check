@@ -12,6 +12,11 @@ let sessionVersion = 0;
 let featureVersion = 0;
 let savingFeature = false;
 let currentFeatures = [];
+let currentSettings = null;
+let settingsChoices = null;
+let savingSettings = false;
+let loadingSettings = false;
+let loadingOperations = false;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -41,6 +46,10 @@ function showLogin(message) {
   $('royaltyResult').replaceChildren();
   $('featureList').replaceChildren();
   currentFeatures = [];
+  currentSettings = null;
+  settingsChoices = null;
+  for (const id of ['settingsFields', 'serviceHealth', 'configurationHealth', 'operationRows', 'marketplaceRows', 'auditRows']) $(id).replaceChildren();
+  $('saveSettings').disabled = true;
   $('featureFeedback').textContent = '';
 }
 
@@ -171,7 +180,12 @@ function renderUsers() {
     const identity = element('td', user.discordId, 'mono');
     if (user.twitterHandle) identity.append(element('small', `@${user.twitterHandle}`));
     const wallets = element('td');
-    for (const wallet of user.wallets) wallets.append(addressLink(wallet.walletAddress));
+    for (const wallet of user.wallets) {
+      const item = element('div', undefined, 'wallet-item');
+      item.append(addressLink(wallet.walletAddress), actionButton('Recheck', { type: 'walletCheck', discordId: user.discordId, walletAddress: wallet.walletAddress }),
+        actionButton('Unlink', { type: 'unlinkWallet', discordId: user.discordId, walletAddress: wallet.walletAddress, linkedAt: wallet.linkedAt }, 'Unlink this wallet from the Discord account?'));
+      wallets.append(item);
+    }
     row.append(identity, wallets, element('td', number(user.tokenCount)), element('td', date(latestVerification(user))));
     return row;
   });
@@ -200,10 +214,12 @@ function renderOverview(data, refreshFeatures = true) {
     const row = element('tr');
     const wallet = element('td');
     wallet.append(addressLink(item.walletAddress));
-    row.append(element('td', item.discordId, 'mono'), wallet, element('td', date(item.expiresAt)));
+    const actions = element('td');
+    actions.append(actionButton('Cancel', { type: 'cancelVerification', discordId: item.discordId, walletAddress: item.walletAddress, createdAt: item.createdAt, expiresAt: item.expiresAt }, 'Cancel this pending wallet verification?'));
+    row.append(element('td', item.discordId, 'mono'), wallet, element('td', date(item.expiresAt)), actions);
     return row;
   });
-  $('pendingRows').replaceChildren(...(pendingRows.length ? pendingRows : [emptyRow(3, 'No pending verifications.')]));
+  $('pendingRows').replaceChildren(...(pendingRows.length ? pendingRows : [emptyRow(4, 'No pending verifications.')]));
 }
 
 async function refresh() {
@@ -214,7 +230,11 @@ async function refresh() {
   $('refresh').disabled = true;
   try {
     const overview = await request('/api/admin/overview');
-    if (version === sessionVersion) renderOverview(overview, !savingFeature && settingsVersion === featureVersion);
+    if (version === sessionVersion) {
+      renderOverview(overview, !savingFeature && settingsVersion === featureVersion);
+      if (!currentSettings) void loadSettings();
+      void loadOperations();
+    }
   } catch (error) {
     if (signedIn) $('updated').textContent = error.message;
     else if ($('loginStatus').textContent === 'Checking administrator access…') showLogin(error.message);
@@ -222,6 +242,178 @@ async function refresh() {
     loading = false;
     $('refresh').disabled = false;
   }
+}
+
+function renderSettings() {
+  const fields = currentSettings.map(config => {
+    const box = element('div', undefined, 'setting-field');
+    const label = element('label', config.label);
+    label.htmlFor = config.key;
+    let input;
+    if (config.type === 'number') {
+      input = element('input');
+      input.type = 'number';
+      input.min = Math.ceil(config.min / config.scale);
+      input.max = Math.floor(config.max / config.scale);
+      input.step = 'any';
+      input.required = true;
+      input.value = config.value / config.scale;
+    } else {
+      input = element('select');
+      const choices = config.type === 'role' ? settingsChoices?.roles : settingsChoices?.channels;
+      if (config.optional) input.append(new Option(config.type === 'channel' ? 'Auto-discover channel' : 'None', ''));
+      if (config.value && !choices?.some(choice => choice.id === config.value && choice.selectable)) {
+        const current = choices?.find(choice => choice.id === config.value);
+        input.append(new Option(current?.name || config.value, config.value));
+      }
+      for (const choice of choices || []) {
+        if (choice.selectable) input.append(new Option(choice.name, choice.id));
+      }
+      input.value = config.value;
+      input.disabled = !choices;
+    }
+    input.id = config.key;
+    box.append(label, input, element('small', config.overridden ? 'Saved override' : 'Environment default', 'muted'));
+    return box;
+  });
+  $('settingsFields').replaceChildren(...fields);
+  $('saveSettings').disabled = false;
+}
+
+async function loadSettings() {
+  if (savingSettings || loadingSettings) return;
+  loadingSettings = true;
+  const version = sessionVersion;
+  $('reloadSettings').disabled = true;
+  try {
+    const result = await request('/api/admin/settings');
+    if (version !== sessionVersion) return;
+    currentSettings = result.settings;
+    settingsChoices = result.choices;
+    renderSettings();
+    $('settingsFeedback').textContent = result.choices ? '' : 'Discord choices unavailable. Numeric settings can still be edited.';
+  } catch (error) {
+    if (version === sessionVersion) $('settingsFeedback').textContent = error.message;
+  } finally { loadingSettings = false; $('reloadSettings').disabled = false; }
+}
+
+$('reloadSettings').addEventListener('click', loadSettings);
+$('settingsForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!currentSettings || savingSettings) return;
+  const changes = {};
+  for (const config of currentSettings) {
+    const input = $(config.key);
+    if (input.disabled) continue;
+    const value = config.type === 'number' ? Math.round(Number(input.value) * config.scale) : input.value;
+    if (value !== config.value) changes[config.key] = value;
+  }
+  if (!Object.keys(changes).length) { $('settingsFeedback').textContent = 'No changes to save.'; return; }
+  if (currentSettings.some(config => config.type === 'role' && Object.hasOwn(changes, config.key)) &&
+      !confirm('Changing managed roles will remove previous role assignments during reconciliation. Save changes?')) return;
+  savingSettings = true;
+  const version = sessionVersion;
+  $('saveSettings').disabled = true;
+  $('reloadSettings').disabled = true;
+  try {
+    const result = await request('/api/admin/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ changes, expected: JSON.stringify(currentSettings) }) });
+    if (version !== sessionVersion) return;
+    currentSettings = result.settings;
+    renderSettings();
+    $('settingsFeedback').textContent = 'Settings saved.';
+  } catch (error) {
+    if (version === sessionVersion) $('settingsFeedback').textContent = error.message;
+  } finally {
+    savingSettings = false;
+    $('saveSettings').disabled = !currentSettings;
+    $('reloadSettings').disabled = false;
+  }
+});
+
+const operationLabels = { holderScan: 'Full holder scan', roleSync: 'Discord role sync', walletCheck: 'Wallet recheck', unlinkWallet: 'Wallet unlinked', cancelVerification: 'Verification canceled' };
+async function runOperation(body, button, confirmation) {
+  if (confirmation && !confirm(confirmation)) return;
+  const version = sessionVersion;
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = 'Working…';
+  try {
+    const result = await request('/api/admin/operations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (version !== sessionVersion) return;
+    $('operationFeedback').textContent = result.command ? 'Operation queued.' : 'Operation completed.';
+    void refresh();
+  } catch (error) {
+    if (version === sessionVersion) $('operationFeedback').textContent = error.message;
+  } finally { button.disabled = false; button.textContent = label; }
+}
+
+function actionButton(label, body, confirmation) {
+  const button = element('button', label, 'secondary compact');
+  button.addEventListener('click', () => runOperation(body, button, confirmation));
+  return button;
+}
+
+for (const button of document.querySelectorAll('[data-operation]')) {
+  button.addEventListener('click', () => runOperation({ type: button.dataset.operation }, button));
+}
+
+function renderOperations(data) {
+  const names = { server: 'Website', listener: 'Verification listener', bot: 'Discord bot', holders: 'Holder scanner', marketplace: 'Marketplace feed' };
+  $('serviceHealth').replaceChildren(...Object.entries(data.services).map(([key, status]) => {
+    const box = element('div', undefined, 'feature-row');
+    const details = element('div');
+    const stale = !status || Date.now() - status.updatedAt > 120000;
+    const state = stale ? 'Unavailable' : key === 'marketplace' ? status.state : status.healthy === false || status.lastScanFailed ? 'Degraded' : 'Running';
+    const extra = key === 'listener' ? 'RPC: ' + (status?.rpcHealthy === true ? 'Connected' : status?.rpcHealthy === false ? 'Unavailable' : 'Unknown') :
+      key === 'bot' ? 'Last role sync: ' + date(status?.lastRoleSync) + (status?.lastRoleSyncSucceeded === false ? ' · failed' : '') : date(status?.updatedAt);
+    details.append(element('h3', names[key]), element('p', extra, 'muted'));
+    box.append(details, element('span', state, 'badge ' + (stale || state === 'Degraded' || state === 'error' ? 'error' : ['Running', 'active'].includes(state) ? 'ok' : 'warn')));
+    return box;
+  }));
+  $('configurationHealth').replaceChildren(...Object.entries({
+    'RPC configured': data.configuration.rpcConfigured,
+    'Discord configured': data.configuration.discordConfigured,
+    'Public HTTPS': data.configuration.publicHttps,
+    'Explicit admin allowlist': data.configuration.explicitAdminAllowlist,
+  }).map(([label, enabled]) => metric(label, enabled ? 'Yes' : 'No')));
+  function rows(id, entries, columns, empty, render) {
+    $(id).replaceChildren(...(entries.length ? entries.map(render) : [emptyRow(columns, empty)]));
+  }
+  rows('operationRows', data.commands, 4, 'No operations requested.', command => {
+    const row = element('tr');
+    row.append(element('td', operationLabels[command.type] || command.type), element('td', command.target || 'All accounts', 'mono'),
+      element('td', date(command.requestedAt)), element('td', command.completedAt ? (command.outcome === 'wallet unlinked' ? 'Wallet unlinked' : 'Completed') + ' · ' + date(command.completedAt) : 'Queued / running'));
+    return row;
+  });
+  const market = data.marketplace;
+  $('marketplaceQueue').textContent = number(market.pendingDecode) + ' awaiting decoding · ' + number(market.retryingDecode) + ' retrying decode · ' + number(market.pendingDelivery) + ' pending delivery';
+  rows('marketplaceRows', market.entries, 4, 'No recorded marketplace events.', entry => {
+    const row = element('tr');
+    const transaction = element('td');
+    transaction.append(addressLink(entry.signature, 'tx'));
+    row.append(element('td', entry.type + ' · ' + entry.marketplace), transaction, element('td', date(entry.receivedAt)),
+      element('td', entry.delivery === 'skipped' ? 'Skipped' : entry.sentAt ? 'Processed ' + date(entry.sentAt) : entry.retryAt ? 'Retrying ' + date(entry.retryAt) : 'Queued'));
+    return row;
+  });
+  rows('auditRows', data.audit, 4, 'No administrator actions recorded.', entry => {
+    const row = element('tr');
+    row.append(element('td', date(entry.at)), element('td', entry.actor, 'mono'), element('td', operationLabels[entry.action] || entry.action),
+      element('td', JSON.stringify(entry.details), 'audit-details'));
+    return row;
+  });
+}
+
+async function loadOperations() {
+  if (loadingOperations) return;
+  loadingOperations = true;
+  const version = sessionVersion;
+  try {
+    const result = await request('/api/admin/operations');
+    if (version === sessionVersion) renderOperations(result);
+  } catch (error) {
+    if (version === sessionVersion) $('operationFeedback').textContent = error.message;
+  } finally { loadingOperations = false; }
 }
 
 function sol(lamports) {

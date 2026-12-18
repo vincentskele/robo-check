@@ -8,6 +8,7 @@ const http = require('http');
 const WebSocket = require('ws'); // Import WebSocket
 const { writeJsonAtomic, withFileLock } = require('./atomicJson');
 const { matchesPaymentRequest } = require('./paymentMatch');
+const { setting, reportService } = require('./adminSettings');
 const {
   dataDir,
   verifiedFile,
@@ -25,9 +26,12 @@ if (!process.env.LISTENER_PORT || !process.env.SOLANA_RPC_URL) {
 const SOLANA_RPC_URL = process.env.SOLANA_RPC_URL;
 const RECEIVING_ADDRESS = process.env.RECEIVING_ADDRESS || null;
 const LISTENER_PORT = process.env.LISTENER_PORT || 4000;
-const POLL_INTERVAL = Number.parseInt(process.env.SOLANA_POLL_INTERVAL, 10) || 10000;
 
-const connection = new Connection(SOLANA_RPC_URL, "confirmed");
+
+const connection = new Connection(SOLANA_RPC_URL, {
+  commitment: 'confirmed',
+  fetchMiddleware: (url, options, next) => next(url, { ...options, signal: AbortSignal.timeout(25000) }),
+});
 
 // Paths to JSON storage
 const tokensFile = path.join(dataDir, 'tokens.json');
@@ -66,6 +70,21 @@ const writeJson = (filePath, data) => {
 // Keep track of processed transaction signatures (avoid re-checking)
 const processedSignatures = new Map();
 let checking = false;
+let lastPoll = 0;
+let lastPollSucceeded = null;
+let rpcHealthy = null;
+let checkingRpc = false;
+async function reportHealth() {
+  if (checkingRpc) return;
+  checkingRpc = true;
+  try { await connection.getSlot(); rpcHealthy = true; }
+  catch { rpcHealthy = false; }
+  finally {
+    checkingRpc = false;
+    try { reportService('listener', { healthy: rpcHealthy && lastPollSucceeded !== false, rpcHealthy, lastPoll, lastPollSucceeded, checking, pollIntervalMs: setting('SOLANA_POLL_INTERVAL') }); }
+    catch (error) { console.error('Unable to publish listener status:', error.message); }
+  }
+}
 
 // === Express & WebSocket Setup ===
 const app = express();
@@ -175,6 +194,8 @@ async function checkWalletTransactions(pending, now) {
 const checkForTransactions = async () => {
   if (checking) return;
   checking = true;
+  lastPoll = Date.now();
+  lastPollSucceeded = true;
   try {
     const now = Date.now();
     for (const [signature, checkedAt] of processedSignatures) {
@@ -185,10 +206,12 @@ const checkForTransactions = async () => {
       try {
         await checkWalletTransactions(token, now);
       } catch (error) {
+        lastPollSucceeded = false;
         console.error(`❌ Error checking transactions for ${token.walletAddress}:`, error);
       }
     }
   } catch (error) {
+    lastPollSucceeded = false;
     console.error("❌ Error checking transactions:", error);
   } finally {
     checking = false;
@@ -196,8 +219,12 @@ const checkForTransactions = async () => {
 };
 
 // === Poll the network at intervals for new transactions
-setInterval(checkForTransactions, POLL_INTERVAL);
+setInterval(() => {
+  if (Date.now() - lastPoll >= setting('SOLANA_POLL_INTERVAL')) void checkForTransactions();
+}, 1000);
 checkForTransactions();
+void reportHealth();
+setInterval(reportHealth, 30000);
 
 // === Basic Express API Endpoint
 app.get('/status', (req, res) => {
@@ -210,4 +237,4 @@ server.listen(LISTENER_PORT, '127.0.0.1', () => {
 });
 
 console.log("🔍 Listener started: Watching pending verification wallets for SOL transfers...");
-console.log(`⏳ Polling every ${POLL_INTERVAL / 1000} seconds.`);
+console.log('⏳ Verification polling follows runtime settings.');

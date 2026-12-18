@@ -3,13 +3,15 @@ const {
   Client,
   GatewayIntentBits,
   REST,
-  Routes,
-  SlashCommandBuilder
+  Routes
 } = require('discord.js');
+const verifyCommand = require('./commands/verify');
 const fs = require('fs');
 const WebSocket = require('ws');
 const { startMarketplaceFeed } = require('./marketplaceFeed');
 const { featureEnabled, featureSettingsFile } = require('./featureSettings');
+const { setting, readState, listSettings, completeCommand, clearRetiredRoles, reportService } = require('./adminSettings');
+const { safeManagedRole } = require('./adminDiscord');
 const {
   holdersFile: holdersFilePath,
   verifiedFile: verifiedFilePath,
@@ -43,11 +45,7 @@ console.log(`🌎 API_BASE_URL: ${API_BASE_URL}`);
 console.log(`🔗 WEBSOCKET_URL: ${WEBSOCKET_URL}`);
 
 // === Register Slash Commands on Startup ===
-const commands = [
-  new SlashCommandBuilder()
-    .setName('verify')
-    .setDescription('Start the verification process')
-].map(cmd => cmd.toJSON());
+const commands = [verifyCommand.data.toJSON()];
 
 const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
 
@@ -74,127 +72,71 @@ function getHolderTitles(holder) {
 }
 
 // === Function to Check and Update Roles ===
+let lastRoleSync = null;
+let lastRoleSyncSucceeded = null;
+
 async function reconcileRoles(discordIds) {
+  if (!featureEnabled('discordRoleSync')) return false;
+  let success = true;
   try {
-  if (!featureEnabled('discordRoleSync')) return;
-  console.log("🔄 Checking for role updates...");
-
-  const guild = await client.guilds.fetch(process.env.GUILD_ID);
-  if (!guild) {
-    console.error("❌ Guild not found!");
-    return;
-  }
-
-  const holderRole = await guild.roles.fetch(process.env.HOLDER_ROLE_ID);
-  const verifiedRole = await guild.roles.fetch(process.env.ROLE_ID);
-
-  if (!holderRole || !verifiedRole) {
-    console.error("❌ One or more base roles not found (HOLDER_ROLE_ID or ROLE_ID).");
-    return;
-  }
-
-  let holders = [], verified = [];
-  try {
-    if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) {
-      console.warn('⚠️ Holder or verified data is missing; skipping role updates.');
-      return;
+    const state = readState();
+    const guild = await client.guilds.fetch(process.env.GUILD_ID);
+    if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) return false;
+    const holders = new Map(readHolders().map(holder => [String(holder.discordId), holder]));
+    const verified = buildVerifiedAccountIndex(readVerifiedEntries());
+    const roles = [];
+    const mapping = listSettings(state).filter(item => item.type === 'role');
+    for (const config of mapping.filter(item => item.value)) {
+      const role = await guild.roles.fetch(config.value);
+      if (!role || (config.overridden && (!role.editable || !safeManagedRole(role)))) {
+        console.warn('Managed role unavailable or unsafe:', config.key);
+        success = false;
+        continue;
+      }
+      roles.push({ config, role });
     }
-    holders = readHolders();
-    verified = readVerifiedEntries();
-  } catch (err) {
-    console.error("❌ Error reading JSON files:", err);
-    return;
-  }
-
-  const holderEntriesByDiscordId = new Map(
-    holders
-      .map(holder => [String(holder?.discordId || '').trim(), holder])
-      .filter(([discordId]) => discordId)
-  );
-  const holderDiscordIds = new Set(holderEntriesByDiscordId.keys());
-  const verifiedDiscordIds = new Set([...buildVerifiedAccountIndex(verified).keys()]);
-
-  console.log(`✅ Holders: ${holderDiscordIds.size}, Verified: ${verifiedDiscordIds.size}`);
-
-  // Fetch each configured title role once per update. Keeping this list independent
-  // of the holders list lets us remove stale title roles from former holders too.
-  const titleRoles = [];
-  const allTitleEnvKeys = Object.keys(process.env).filter(k => k.startsWith('TITLE_ROLE_'));
-
-  for (const envKey of allTitleEnvKeys) {
-    const roleId = process.env[envKey]?.trim();
-    if (!roleId) continue;
-
-    const expectedTitle = envKey
-      .replace('TITLE_ROLE_', '')
-      .replace(/_/g, ' ')
-      .toLowerCase();
-
-    try {
-      const role = await guild.roles.fetch(roleId);
-      if (role) titleRoles.push({ expectedTitle, role });
-    } catch (e) {
-      console.warn(`⚠️ Failed to fetch role for ${envKey}:`, e.message);
+    const retired = [];
+    for (const id of state.retiredRoles) {
+      const role = await guild.roles.fetch(id);
+      if (role) retired.push(role);
     }
-  }
-
-  const members = discordIds ? new Map() : await guild.members.fetch();
-  if (discordIds) {
-    for (const id of discordIds) {
+    const members = discordIds ? new Map() : await guild.members.fetch();
+    if (discordIds) {
+      for (const id of discordIds) {
+        try { members.set(id, await guild.members.fetch(id)); }
+        catch (error) { if (error.code !== 10007) success = false; }
+      }
+    }
+    for (const [id, member] of members) {
+      if (!featureEnabled('discordRoleSync')) return false;
+      const titles = getHolderTitles(holders.get(id));
       try {
-        const member = await guild.members.fetch(id);
-        members.set(id, member);
-      } catch (error) {
-        // The verified account may no longer belong to this guild.
-        if (error.code !== 10007) console.error('❌ Failed to fetch member for role update:', error.message);
-      }
-    }
-  }
-
-  for (const [userId, member] of members) {
-    try {
-      if (!featureEnabled('discordRoleSync')) return;
-      // --- Holder Role ---
-      if (holderDiscordIds.has(userId) && !member.roles.cache.has(holderRole.id)) {
-        await member.roles.add(holderRole);
-        console.log(`✅ Assigned holder role to ${member.user.tag}`);
-      } else if (!holderDiscordIds.has(userId) && member.roles.cache.has(holderRole.id)) {
-        await member.roles.remove(holderRole);
-        console.log(`❌ Removed holder role from ${member.user.tag}`);
-      }
-
-      // --- Verified Role ---
-      if (!featureEnabled('discordRoleSync')) return;
-      if (verifiedDiscordIds.has(userId) && !member.roles.cache.has(verifiedRole.id)) {
-        await member.roles.add(verifiedRole);
-        console.log(`✅ Assigned verified role to ${member.user.tag}`);
-      } else if (!verifiedDiscordIds.has(userId) && member.roles.cache.has(verifiedRole.id)) {
-        await member.roles.remove(verifiedRole);
-        console.log(`❌ Removed verified role from ${member.user.tag}`);
-      }
-
-      // --- NFT Title Roles ---
-      const currentTitles = getHolderTitles(holderEntriesByDiscordId.get(userId));
-
-      for (const { expectedTitle, role } of titleRoles) {
-        if (!featureEnabled('discordRoleSync')) return;
-        const hasTitle = currentTitles.has(expectedTitle);
-        const hasRole = member.roles.cache.has(role.id);
-
-        if (hasTitle && !hasRole) {
-          await member.roles.add(role);
-          console.log(`🎖️ Assigned "${role.name}" role to ${member.user.tag}`);
-        } else if (!hasTitle && hasRole) {
-          await member.roles.remove(role);
-          console.log(`🗑️ Removed stale role "${role.name}" from ${member.user.tag}`);
+        for (const { config, role } of roles) {
+          if (!featureEnabled('discordRoleSync')) return false;
+          const wanted = config.key === 'ROLE_ID' ? verified.has(id) :
+            config.key === 'HOLDER_ROLE_ID' ? holders.has(id) && verified.has(id) :
+            verified.has(id) && titles.has(config.key.slice(11).replaceAll('_', ' ').toLowerCase());
+          const has = member.roles.cache.has(role.id);
+          if (wanted && !has) await member.roles.add(role);
+          else if (!wanted && has) await member.roles.remove(role);
         }
+        for (const role of retired) {
+          if (!featureEnabled('discordRoleSync')) return false;
+          if (readState().retiredRoles.includes(role.id) && member.roles.cache.has(role.id)) await member.roles.remove(role);
+        }
+      } catch (error) {
+        success = false;
+        console.error('Failed to reconcile member roles:', error.message);
       }
-    } catch (err) {
-      console.error(`❌ Failed to update roles for ${member.user?.tag || userId}:`, err);
     }
-  }
+    if (!discordIds && success && state.retiredRoles.length) clearRetiredRoles(state.retiredRoles, mapping);
+    return success;
   } catch (error) {
-    console.error('❌ Role update failed:', error);
+    console.error('Role update failed:', error.message);
+    return false;
+  } finally {
+    // The caller records the actual result after the reconciliation finishes.
+    lastRoleSync = Date.now();
   }
 }
 
@@ -216,8 +158,13 @@ async function updateRoles(discordIds) {
       const targets = fullRoleUpdatePending ? null : [...pendingRoleIds];
       fullRoleUpdatePending = false;
       pendingRoleIds.clear();
-      await reconcileRoles(targets);
+      const commands = targets ? [] : readState().commands.filter(command => command.type === 'roleSync' && !command.completedAt);
+      lastRoleSyncSucceeded = await reconcileRoles(targets);
+      if (lastRoleSyncSucceeded) for (const command of commands) completeCommand(command.id);
     }
+  } catch (error) {
+    lastRoleSyncSucceeded = false;
+    console.error('Role queue failed:', error.message);
   } finally {
     updatingRoles = false;
   }
@@ -321,13 +268,36 @@ client.once('ready', async () => {
   watchRoleData();
   connectWebSocket();
   startMarketplaceFeed(client).catch(error => console.error('❌ Marketplace feed startup failed:', error.message));
-  // Initial role check
-  await updateRoles();
-
-  // Schedule role updates at intervals
-  const interval = process.env.ROLE_CHECK_INTERVAL || 300000; // default 5 minutes
-  setInterval(updateRoles, interval);
-  console.log(`⏳ Role updates will run every ${interval / 60000} minutes.`);
+  let previousMapping = '';
+  let lastScheduled = 0;
+  let lastCommandAttempt = 0;
+  function tick() {
+    try {
+      const state = readState();
+      const mapping = JSON.stringify(listSettings(state).filter(config => config.type === 'role').map(config => config.value));
+      const now = Date.now();
+      const requested = state.commands.some(command => command.type === 'roleSync' && !command.completedAt);
+      if (featureEnabled('discordRoleSync') && !updatingRoles &&
+          (mapping !== previousMapping || now - lastScheduled >= setting('ROLE_CHECK_INTERVAL', state) ||
+           (requested && now - lastCommandAttempt >= 30000))) {
+        previousMapping = mapping;
+        lastScheduled = now;
+        lastCommandAttempt = now;
+        void updateRoles();
+      }
+    } catch (error) { console.error('Role scheduler failed:', error.message); }
+  }
+  function publishStatus() {
+    try {
+      reportService('bot', { healthy: client.isReady() && ws?.readyState === WebSocket.OPEN && (!featureEnabled('discordRoleSync') || lastRoleSyncSucceeded !== false),
+        discordConnected: client.isReady(), listenerConnected: ws?.readyState === WebSocket.OPEN,
+        lastRoleSync, lastRoleSyncSucceeded, updatingRoles });
+    } catch (error) { console.error('Unable to publish bot status:', error.message); }
+  }
+  tick();
+  publishStatus();
+  setInterval(tick, 2000);
+  setInterval(publishStatus, 10000);
 
 });
 

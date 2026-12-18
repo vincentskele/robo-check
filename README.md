@@ -27,6 +27,10 @@ Runtime data lives in `src/data/verified.json`, `src/data/tokens.json`, and `src
 
 Open `/admin` on the Robo-Check website and sign in with Discord. The server grants access to the configured guild's owner and administrators. Set `ADMIN_DISCORD_IDS` to a comma-separated list of Discord user IDs to restrict access to those accounts instead. The dashboard displays verification and holder counts, live monitoring status, linked wallets, and pending verifications.
 
+The Settings section lets administrators select channels and managed Discord roles, and change the verification polling, role synchronization, holder scan, RPC pacing, and new verification expiration intervals. Changes are stored in `admin-settings.json` in the runtime data directory and take precedence over environment defaults. Role changes reconcile old assignments when role synchronization is enabled. The bot must be able to manage the selected roles, and newly selected roles cannot grant server management or moderation privileges.
+
+Service health shows the worker reports and RPC connectivity. Administrators can request a full scan, role reconciliation, or individual wallet check, unlink a wallet, and cancel a pending verification. The dashboard shows the latest 100 administrator actions (up to 1,000 stored) and recent marketplace delivery status. Back up `admin-settings.json` with the runtime data to preserve these settings, queued operations, and the audit history.
+
 The royalty audit accepts a finalized Solana transaction signature. Recognized Tensor sales use the decoded sale amount and creator fee automatically. Supply the sale price for other marketplaces to compare native SOL payments with the mint's current royalty settings. The checker reports ambiguous transfers for manual review and leaves holder eligibility decisions independent of royalty evidence.
 
 ## Marketplace announcements

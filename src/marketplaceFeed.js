@@ -10,6 +10,7 @@ const { parseMarketplaceEvents, mmmSaleInstruction, mmmSaleFromLogs } = require(
 const { MarketplaceInbox } = require('./marketplaceInbox');
 const { heliusApiKey, marketplaceWebhookUrl, ensureMarketplaceWebhook, pauseMarketplaceWebhook } = require('./marketplaceWebhook');
 const { readFeatureSettings, marketplaceEnabled, marketplaceEventEnabled } = require('./featureSettings');
+const { setting } = require('./adminSettings');
 
 const SENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RETRY_MS = 30000;
@@ -125,7 +126,7 @@ class MarketplaceOutbox {
       for (const entry of this.entries.values()) {
         if (entry.sentAt || entry.retryAt > Date.now()) continue;
         try {
-          await this.send(entry.event);
+          entry.delivery = await this.send(entry.event) === false ? 'skipped' : 'sent';
           entry.sentAt = Date.now();
           this.save();
         } catch (error) {
@@ -229,7 +230,7 @@ class MarketplaceInboxWorker {
 }
 
 async function createMarketplaceWorkers(client) {
-  const config = { sale: process.env.SOLARIAN_SALES_CHANNEL_ID, listing: process.env.SOLARIAN_LISTINGS_CHANNEL_ID };
+  const config = { sale: setting('SOLARIAN_SALES_CHANNEL_ID'), listing: setting('SOLARIAN_LISTINGS_CHANNEL_ID') };
   if (!config.sale || !config.listing) {
     const guild = await client.guilds.fetch(process.env.GUILD_ID);
     const available = await guild.channels.fetch();
@@ -275,7 +276,7 @@ async function createMarketplaceWorkers(client) {
     return metadata[mint] || {};
   }
   const outbox = new MarketplaceOutbox(path.join(dataDir, 'marketplace-outbox.json'), async event => {
-    if (!marketplaceEventEnabled(event)) return;
+    if (!marketplaceEventEnabled(event)) return false;
     if (!channels[event.type]) throw new Error('Marketplace channel is unavailable.');
     const linked = new Map();
     try {
@@ -288,7 +289,7 @@ async function createMarketplaceWorkers(client) {
       try { audit = await auditMarketplaceSale(rpcUrl, event); }
       catch { console.warn('⚠️ Marketplace royalty evidence unavailable for this sale.'); }
     }
-    if (!marketplaceEventEnabled(event)) return;
+    if (!marketplaceEventEnabled(event)) return false;
     await channels[event.type].send(buildMarketplaceMessage(event, readMetadata(event.mint), audit, linked));
     console.log(`✅ Posted Solarian ${event.type} to Discord (${event.marketplace}).`);
   });
@@ -316,18 +317,21 @@ async function startMarketplaceFeed(client) {
     catch { needsPause = true; }
   }
   let workers;
+  let workerSelection;
   let configured = false;
   let previousSelection;
   let running = false;
   let retryAt = 0;
   let previousStatus;
+  let lastReport = 0;
 
   function report(state, message) {
     const status = { state, message, channels: workers?.channels || [] };
     const serialized = JSON.stringify(status);
-    if (serialized === previousStatus) return;
+    if (serialized === previousStatus && Date.now() - lastReport < 30000) return;
     writeJsonAtomic(statusFile, { ...status, updatedAt: Date.now() });
     previousStatus = serialized;
+    lastReport = Date.now();
   }
 
   async function tick() {
@@ -351,6 +355,13 @@ async function startMarketplaceFeed(client) {
         }
         report('disabled', 'Marketplace announcements and event intake are disabled.');
         return;
+      }
+      const channelSelection = JSON.stringify([setting('SOLARIAN_SALES_CHANNEL_ID'), setting('SOLARIAN_LISTINGS_CHANNEL_ID')]);
+      if (workerSelection !== channelSelection) {
+        if (workers?.worker.running || workers?.outbox.running) return;
+        workers = null;
+        workerSelection = channelSelection;
+        retryAt = 0;
       }
       if (!workers) {
         if (Date.now() < retryAt) return;

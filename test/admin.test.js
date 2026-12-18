@@ -128,11 +128,28 @@ test('admin routes require authorization and support Discord login, overview, an
   write('tokens.json', [{ discordId: memberId, walletAddress: seller, expiresAt: now + 100000, createdAt: now }]);
   write('holder-status.json', { updatedAt: now, subscriptions: { healthy: true }, lastFullScan: now });
   const preload = path.join(dir, 'mock-discord.cjs');
-  fs.writeFileSync(preload, `const original=global.fetch; global.fetch=(url,opts)=>{if(String(url)==='https://discord.com/api/oauth2/token')return Promise.resolve(Response.json({access_token:'mock'}));if(String(url)==='https://discord.com/api/users/@me')return Promise.resolve(Response.json({id:'${adminId}'}));return original(url,opts)};`);
+  const guildId = '345678901234567890';
+  const safeRole = '567890123456789012';
+  const unsafeRole = '678901234567890123';
+  const botRole = '789012345678901234';
+  const channelId = '890123456789012345';
+  const mockDiscord = {
+    'users/@me': { id: adminId },
+    ['guilds/' + guildId + '/roles']: [
+      { id: guildId, name: '@everyone', permissions: '0', position: 0 },
+      { id: safeRole, name: 'Holder', permissions: '0', position: 1 },
+      { id: unsafeRole, name: 'Admin', permissions: '8', position: 2 },
+      { id: botRole, name: 'Bot', permissions: '8', position: 3, managed: true },
+    ],
+    ['guilds/' + guildId + '/channels']: [{ id: channelId, name: 'sales', type: 0, permission_overwrites: [] }],
+    ['guilds/' + guildId + '/members/' + adminId]: { roles: [botRole] },
+  };
+  fs.writeFileSync(preload, `const original=global.fetch; const responses=${JSON.stringify(mockDiscord)}; global.fetch=(url,opts)=>{if(String(url)==='https://discord.com/api/oauth2/token')return Promise.resolve(Response.json({access_token:'mock'}));if(String(url)==='https://discord.com/api/users/@me')return Promise.resolve(Response.json({id:'${adminId}'}));const prefix='https://discord.com/api/v10/';if(String(url).startsWith(prefix))return Promise.resolve(Response.json(responses[String(url).slice(prefix.length)] || {}, {status:responses[String(url).slice(prefix.length)] ? 200:404}));return original(url,opts)};`);
+
   const child = spawn(process.execPath, ['--require', preload, 'src/server.js'], {
     cwd: path.resolve(__dirname, '..'), env: { ...process.env, PORT: String(port), BASE_URL: base, TOKEN: 'test-bot-token',
       DISCORD_ACCOUNT_TOKEN_SECRET: secret, DISCORD_CLIENT_ID: adminId, DISCORD_CLIENT_SECRET: 'test-client-secret',
-      ADMIN_DISCORD_IDS: adminId, ROBO_CHECK_DATA_DIR: dir, SOLANA_RPC_URL: `http://127.0.0.1:${rpc.address().port}`, SOLARIAN_MARKETPLACE_FEED_ENABLED: 'false' },
+      ADMIN_DISCORD_IDS: adminId, GUILD_ID: guildId, ROBO_CHECK_DATA_DIR: dir, SOLANA_RPC_URL: `http://127.0.0.1:${rpc.address().port}`, SOLARIAN_MARKETPLACE_FEED_ENABLED: 'false' },
     stdio: 'ignore',
   });
   const tokenFor = id => {
@@ -208,6 +225,43 @@ test('admin routes require authorization and support Discord login, overview, an
     assert.equal(checked.status, 200);
     assert.equal((await checked.json()).status, 'meets_target');
     assert.equal(calls, 2);
+    const settingsUrl = base + '/api/admin/settings';
+    const operationsUrl = base + '/api/admin/operations';
+    assert.equal((await fetch(settingsUrl)).status, 401);
+    assert.equal((await fetch(operationsUrl)).status, 401);
+    const settingsResponse = await (await fetch(settingsUrl, { headers })).json();
+    assert.equal(settingsResponse.choices.roles.find(role => role.id === unsafeRole).selectable, false);
+    assert.equal(settingsResponse.choices.roles.find(role => role.id === safeRole).selectable, true);
+    assert.equal(settingsResponse.choices.channels.find(channel => channel.id === channelId).selectable, true);
+    assert.equal(settingsResponse.settings.some(config => config.key === 'TOKEN'), false);
+    const save = (changes, expected = JSON.stringify(settingsResponse.settings)) => fetch(settingsUrl, {
+      method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ changes, expected }),
+    });
+    assert.equal((await save({ TOKEN: 'secret' })).status, 400);
+    assert.equal((await save({ SOLANA_POLL_INTERVAL: 0 })).status, 400);
+    assert.equal((await save({ HOLDER_ROLE_ID: unsafeRole })).status, 400);
+    const saved = await save({ SOLANA_POLL_INTERVAL: 20000, SOLARIAN_SALES_CHANNEL_ID: channelId, HOLDER_ROLE_ID: safeRole });
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).settings.find(config => config.key === 'SOLANA_POLL_INTERVAL').value, 20000);
+    assert.equal((await save({ SOLANA_POLL_INTERVAL: 30000 })).status, 400);
+    const operation = body => fetch(operationsUrl, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const firstScan = await (await operation({ type: 'holderScan' })).json();
+    const secondScan = await (await operation({ type: 'holderScan' })).json();
+    assert.equal(firstScan.command.id, secondScan.command.id);
+    assert.equal((await operation({ type: 'walletCheck', discordId: adminId, walletAddress: buyer })).status, 200);
+    assert.equal((await operation({ type: 'cancelVerification', discordId: memberId, walletAddress: seller, createdAt: now - 1 })).status, 400);
+    assert.equal((await operation({ type: 'cancelVerification', discordId: memberId, walletAddress: seller, createdAt: now })).status, 200);
+    assert.equal((await operation({ type: 'unlinkWallet', discordId: adminId, walletAddress: buyer })).status, 200);
+    const after = await (await overview({ headers })).json();
+    assert.equal(after.counts.wallets, 0);
+    assert.equal(after.pending.length, 0);
+    const operations = await (await fetch(operationsUrl, { headers })).json();
+    assert.equal(operations.commands.length, 2);
+    assert.ok(operations.audit.some(entry => entry.action === 'Settings changed'));
+    assert.ok(operations.audit.some(entry => entry.action === 'unlinkWallet'));
+    assert.ok(!JSON.stringify(operations).includes(secret));
     const logout = await fetch(`${base}/api/admin/logout`, { method: 'POST', headers });
     assert.equal(logout.status, 204);
     assert.match(logout.headers.get('set-cookie'), /Expires=Thu, 01 Jan 1970/);

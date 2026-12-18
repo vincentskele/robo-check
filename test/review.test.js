@@ -80,10 +80,15 @@ test('payment requests require the matching Discord account or bot signature', a
       DISCORD_CLIENT_ID: '123456789012345678',
       ROBO_CHECK_DATA_DIR: dataDir,
       RECEIVING_ADDRESS: 'legacy-recipient',
+      VERIFICATION_REQUESTS_ENABLED: 'true',
     },
     stdio: 'ignore',
   });
   const baseUrl = `http://127.0.0.1:${port}`;
+  const priorBotToken = process.env.TOKEN;
+  const priorApiBase = process.env.API_BASE_URL;
+  process.env.TOKEN = botToken;
+  process.env.API_BASE_URL = baseUrl;
   try {
     let ready = false;
     for (let attempt = 0; attempt < 50; attempt += 1) {
@@ -123,17 +128,52 @@ test('payment requests require the matching Discord account or bot signature', a
       'X-Robo-Check-Timestamp': String(timestamp),
       'X-Robo-Check-Signature': signature,
     };
+
+    // Exercise the actual Discord handler against the shared HTTP API.
+    const handleInteraction = require('../src/events/interactionCreate');
+    await handleInteraction({
+      isChatInputCommand: () => true,
+      commandName: 'verify',
+      showModal: async modal => {
+        const form = modal.toJSON();
+        assert.equal(form.custom_id, 'verificationModal');
+        assert.deepEqual(form.components.map(row => row.components[0].custom_id), ['twitter', 'wallet']);
+      },
+    });
+    const submitModal = async (walletAddress = body.walletAddress) => {
+      let reply;
+      await handleInteraction({
+        isChatInputCommand: () => false,
+        isModalSubmit: () => true,
+        customId: 'verificationModal',
+        user: { id: body.discordId },
+        fields: { getTextInputValue: field => field === 'twitter' ? ' @test_user ' : ` ${walletAddress} ` },
+        deferReply: async options => assert.equal(options.ephemeral, true),
+        editReply: async options => { reply = options.content; },
+      });
+      return reply;
+    };
+    const discordReply = await submitModal();
+    assert.match(discordReply, /Send the SOL to your own wallet/);
     const created = await post(authenticatedHeaders);
     assert.equal(created.status, 200);
     const payment = await created.json();
     assert.match(payment.amount, /^0\.\d{8}$/);
     assert.equal(payment.receivingAddress, body.walletAddress);
+    assert.ok(discordReply.includes(`${payment.amount} SOL`));
     const repeated = await post(authenticatedHeaders);
     assert.equal(repeated.status, 200);
     assert.deepEqual(await repeated.json(), payment);
     const pending = JSON.parse(fs.readFileSync(path.join(dataDir, 'tokens.json'), 'utf8'));
     assert.equal(pending.length, 1);
     assert.equal(pending[0].receivingAddress, body.walletAddress);
+    assert.equal(pending[0].twitterHandle, 'test_user');
+
+    const featureFile = path.join(dataDir, 'feature-settings.json');
+    writeJsonAtomic(featureFile, { verificationRequests: { enabled: false } });
+    assert.match(await submitModal('So11111111111111111111111111111111111111112'), /New wallet verifications are temporarily paused/);
+    assert.match(await submitModal(), /Send the SOL to your own wallet/);
+    writeJsonAtomic(featureFile, { verificationRequests: { enabled: true } });
 
     // Requests already issued before the switch retain their original recipient.
     pending[0].receivingAddress = 'legacy-recipient';
@@ -149,6 +189,8 @@ test('payment requests require the matching Discord account or bot signature', a
     writeJsonAtomic(path.join(dataDir, 'verified.json'), walletAddresses.map((walletAddress, index) => ({
       discordId: body.discordId, walletAddress, verifiedAt: 100, isPrimary: index === 0,
     })));
+    assert.match(await submitModal(), /already linked to your Robo-Check account/);
+    assert.match(await submitModal('So11111111111111111111111111111111111111112'), /Send the SOL to your own wallet/);
     const accountTokenPayload = Buffer.from(JSON.stringify({ discordId: body.discordId, exp: Date.now() + 60000 })).toString('base64url');
     const accountTokenSignature = crypto.createHmac('sha256', accountSecret).update(accountTokenPayload).digest('base64url');
     const getAccount = async () => {
@@ -179,6 +221,10 @@ test('payment requests require the matching Discord account or bot signature', a
     assert.match(oauth.headers.get('set-cookie'), /HttpOnly/i);
     assert.equal((await fetch(`${baseUrl}/auth/discord/callback?code=fake&state=wrong`)).status, 400);
   } finally {
+    if (priorBotToken === undefined) delete process.env.TOKEN;
+    else process.env.TOKEN = priorBotToken;
+    if (priorApiBase === undefined) delete process.env.API_BASE_URL;
+    else process.env.API_BASE_URL = priorApiBase;
     child.kill('SIGTERM');
     fs.rmSync(dataDir, { recursive: true, force: true });
   }

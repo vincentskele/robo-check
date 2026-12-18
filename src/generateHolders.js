@@ -6,6 +6,7 @@ const { writeJsonAtomic } = require('./atomicJson');
 const { Connection, clusterApiUrl, PublicKey } = require('@solana/web3.js');
 const { HolderSubscriptions, TOKEN_PROGRAM } = require('./holderSubscriptions');
 const { featureEnabled } = require('./featureSettings');
+const { setting, readState, completeCommand } = require('./adminSettings');
 const {
   dataDir,
   holdersFile,
@@ -30,11 +31,6 @@ const rpcHostname = new URL(rpcUrl).hostname;
 const supportsDas = ['mainnet.helius-rpc.com', 'devnet.helius-rpc.com', 'rpc.helius.xyz'].includes(rpcHostname);
 const batchSize = 1000;
 const batchCreditCost = 10 * Math.ceil(solarianMints.size / batchSize);
-const configuredRpcDelay = Number.parseInt(process.env.HOLDER_RPC_DELAY_MS, 10);
-const rpcDelayMs = Number.isFinite(configuredRpcDelay) && configuredRpcDelay >= 0
-  ? configuredRpcDelay
-  : 500;
-
 const priorityInterval = 2000;
 const priorityRetryInterval = 30000;
 const knownAccounts = new Map();
@@ -73,7 +69,7 @@ function readMetadata() {
 async function getTokenAccounts(wallet, retries = 3) {
   try {
     const pubkey = new PublicKey(wallet);
-    await delay(rpcDelayMs);
+    await delay(setting('HOLDER_RPC_DELAY_MS'));
     const tokenAccounts = await connection.getParsedTokenAccountsByOwner(
       pubkey,
       { programId: TOKEN_PROGRAM },
@@ -94,7 +90,7 @@ async function getTokenAccounts(wallet, retries = 3) {
 }
 
 async function getAssetBatch(ids) {
-  await delay(Math.max(rpcDelayMs, 650));
+  await delay(Math.max(setting('HOLDER_RPC_DELAY_MS'), 650));
   const response = await fetch(rpcUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -296,15 +292,14 @@ for (const [id, account] of readAccounts()) {
   }
 }
 
-const configuredInterval = Number.parseInt(process.env.GENERATE_HOLDERS_INTERVAL, 10);
-const intervalMs = configuredInterval > 0 ? configuredInterval : 3600000;
-const fallbackIntervalMs = Math.min(intervalMs, 900000);
 let running = false;
 let lastFullScan = 0;
 let fullScanRetryAfter = 0;
 
 function publishMonitorStatus(force = false) {
   const now = Date.now();
+  const intervalMs = setting('GENERATE_HOLDERS_INTERVAL');
+  const fallbackIntervalMs = Math.min(intervalMs, 900000);
   if (!force && now - lastStatusWrite < 10000) return;
   try {
     writeJsonAtomic(path.join(dataDir, 'holder-status.json'), {
@@ -324,7 +319,18 @@ async function runHolderChecks() {
   try {
     monitor.setEnabled(featureEnabled('liveHolderMonitoring'));
     const now = Date.now();
-    const scanInterval = monitor.healthy ? intervalMs : fallbackIntervalMs;
+    const intervalMs = setting('GENERATE_HOLDERS_INTERVAL');
+    const scanInterval = monitor.healthy ? intervalMs : Math.min(intervalMs, 900000);
+    const commands = readState().commands.filter(command => !command.completedAt);
+    const scans = commands.filter(command => command.type === 'holderScan');
+    const checks = commands.filter(command => command.type === 'walletCheck');
+    if (scans.length) fullScanRequested = true;
+    const accounts = readAccounts();
+    const linked = new Set([...accounts.values()].flatMap(account => account.wallets.map(wallet => wallet.walletAddress)));
+    for (const command of checks) {
+      if (!linked.has(command.target)) completeCommand(command.id, 'wallet unlinked');
+      else if (!pendingChecks.has(command.target)) pendingChecks.set(command.target, now);
+    }
     if (now >= fullScanRetryAfter && (fullScanRequested || now - lastFullScan >= scanInterval)) {
       fullScanRequested = false;
       phase = 'full_scan';
@@ -333,6 +339,7 @@ async function runHolderChecks() {
         await generateHoldersList();
         lastFullScan = Date.now();
         lastScanFailed = false;
+        for (const command of scans) completeCommand(command.id);
       } catch (error) {
         fullScanRequested = true;
         fullScanRetryAfter = Date.now() + priorityRetryInterval;
@@ -342,6 +349,9 @@ async function runHolderChecks() {
     } else {
       phase = 'priority';
       await refreshPriorityAccounts();
+    }
+    for (const command of checks) {
+      if (linked.has(command.target) && !pendingChecks.has(command.target) && cachedWalletTokens.has(command.target)) completeCommand(command.id);
     }
   } catch (error) {
     console.error('❌ Holder generation failed; keeping the previous holders list:', error.message);
@@ -355,4 +365,4 @@ async function runHolderChecks() {
 
 runHolderChecks();
 setInterval(runHolderChecks, priorityInterval);
-console.log(`⏳ Live holder monitoring enabled. Full scans every ${intervalMs / 60000} minute(s), or every ${fallbackIntervalMs / 60000} minute(s) while subscriptions are unavailable.`);
+console.log('⏳ Holder monitoring started. Scan timing follows runtime settings.');

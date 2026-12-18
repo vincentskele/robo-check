@@ -8,6 +8,8 @@ const { createAdminAccess } = require('./adminAccess');
 const { checkRoyalty, parseSalePrice } = require('./royalties');
 const { MarketplaceInbox, marketplaceSignatures, marketplaceWebhookAuth, validWebhookAuth } = require('./marketplaceInbox');
 const { featureEnabled, listFeatures, setFeature, marketplaceEnabled } = require('./featureSettings');
+const { readState, setting, listSettings, validateSettings, saveSettings, recordAudit, enqueueCommand } = require('./adminSettings');
+const { discordOptions } = require('./adminDiscord');
 const { solariansMintList } = require('./data/solarians-mintlist.json');
 const { writeJsonAtomic, withFileLock } = require('./atomicJson');
 const {
@@ -404,14 +406,103 @@ app.patch('/api/admin/features/:key', requireAdmin, (req, res) => {
     if (!req.is('application/json') || typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'A boolean enabled value is required.' });
     try {
         if (!listFeatures().some(feature => feature.key === req.params.key)) return res.status(400).json({ error: 'Unknown feature.' });
-        res.json({ features: setFeature(req.params.key, req.body.enabled, req.accountAuth.discordId) });
+        const features = setFeature(req.params.key, req.body.enabled, req.accountAuth.discordId);
+        recordAudit(req.accountAuth.discordId, 'Feature changed', { key: req.params.key, enabled: req.body.enabled });
+        res.json({ features });
     } catch (error) {
         console.error('❌ Feature settings update failed:', error.message);
         res.status(500).json({ error: 'Unable to save feature settings.' });
     }
 });
 
-app.post('/api/admin/royalty-check', requireAdmin, async (req, res) => {
+function adminWrite(req, res, next) {
+    if (req.headers.origin && req.headers.origin !== getServerOrigin()) return res.status(403).json({ error: 'Invalid request origin.' });
+    if (!req.is('application/json')) return res.status(400).json({ error: 'JSON body required.' });
+    next();
+}
+
+function runtimeFile(name, fallback) {
+    const file = path.join(dataDir, name);
+    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : fallback;
+}
+
+app.get('/api/admin/settings', requireAdmin, async (req, res) => {
+    try {
+        const settings = listSettings();
+        let choices = null;
+        try { choices = await discordOptions(); } catch { /* Numeric settings remain available. */ }
+        res.json({ settings, choices });
+    } catch { res.status(500).json({ error: 'Unable to read settings.' }); }
+});
+
+app.patch('/api/admin/settings', requireAdmin, adminWrite, async (req, res) => {
+    try {
+        const state = readState();
+        const expected = JSON.stringify(listSettings(state));
+        if (req.body.expected !== expected) throw new Error('Settings changed. Reload and try again.');
+        const changes = req.body.changes;
+        const defs = validateSettings(changes, state);
+        const discordChanges = Object.entries(changes).filter(([key, value]) => defs.get(key).type !== 'number' && value && value !== setting(key, state));
+        if (discordChanges.length) {
+            const choices = await discordOptions();
+            for (const [key, value] of discordChanges) {
+                const options = defs.get(key).type === 'role' ? choices.roles : choices.channels;
+                if (!options.some(option => option.id === value && option.selectable)) throw new Error('Discord cannot safely use the selected ' + defs.get(key).label + '.');
+            }
+        }
+        res.json({ settings: saveSettings(changes, req.accountAuth.discordId, expected) });
+    } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+app.get('/api/admin/operations', requireAdmin, (req, res) => {
+    try {
+        const state = readState();
+        const outbox = runtimeFile('marketplace-outbox.json', []);
+        const inbox = runtimeFile('marketplace-inbox.json', []);
+        res.json({
+            services: { server: { updatedAt: Date.now(), healthy: true }, listener: runtimeFile('listener-status.json', null), bot: runtimeFile('bot-status.json', null), holders: runtimeFile('holder-status.json', null), marketplace: runtimeFile('marketplace-status.json', null) },
+            configuration: { rpcConfigured: Boolean(process.env.SOLANA_RPC_URL), discordConfigured: Boolean(DISCORD_BOT_TOKEN && DISCORD_CLIENT_ID && DISCORD_CLIENT_SECRET), publicHttps: getServerOrigin().startsWith('https://'), explicitAdminAllowlist: Boolean(process.env.ADMIN_DISCORD_IDS) },
+            commands: state.commands.slice(-30).reverse(), audit: state.audit.slice(-100).reverse(),
+            marketplace: { pendingDecode: inbox.filter(entry => !entry.processedAt).length, retryingDecode: inbox.filter(entry => !entry.processedAt && entry.attempts).length, pendingDelivery: outbox.filter(entry => !entry.sentAt).length, entries: outbox.slice(-100).reverse().map(({event, sentAt, retryAt, delivery}) => ({ type: event.type, marketplace: event.marketplace, signature: event.signature, mint: event.mint, receivedAt: event.receivedAt, sentAt, retryAt, delivery })) },
+        });
+    } catch { res.status(500).json({ error: 'Unable to read operations.' }); }
+});
+
+app.post('/api/admin/operations', requireAdmin, adminWrite, (req, res) => {
+    const { type, discordId, walletAddress, createdAt, expiresAt, linkedAt } = req.body;
+    const actor = req.accountAuth.discordId;
+    try {
+        if (type === 'holderScan' || type === 'roleSync') {
+            if (type === 'roleSync' && !featureEnabled('discordRoleSync')) throw new Error('Enable Discord role synchronization first.');
+            return res.json({ command: enqueueCommand(type, null, actor) });
+        }
+        if (!/^\d{17,20}$/.test(discordId || '') || !walletAddress || new PublicKey(walletAddress).toBase58() !== walletAddress) throw new Error('Invalid account or wallet.');
+        if (type === 'walletCheck') {
+            if (!getAccountByDiscordId(discordId)?.wallets.some(wallet => wallet.walletAddress === walletAddress)) throw new Error('Wallet is no longer linked.');
+            return res.json({ command: enqueueCommand(type, walletAddress, actor) });
+        }
+        if (type === 'unlinkWallet') {
+            withFileLock(tokensFile, () => {
+                const wallet = getAccountByDiscordId(discordId)?.wallets.find(entry => entry.walletAddress === walletAddress);
+                if (!wallet || (linkedAt !== undefined && wallet.linkedAt !== linkedAt)) throw new Error('Wallet link changed. Refresh the dashboard.');
+                unlinkWallet(discordId, walletAddress);
+                const requests = readTokens();
+                writeTokens(requests.filter(entry => !(normalizeDiscordId(entry.discordId) === discordId && entry.walletAddress === walletAddress)));
+            });
+        } else if (type === 'cancelVerification') {
+            withFileLock(tokensFile, () => {
+                const requests = readTokens();
+                const pending = requests.find(entry => !entry.verified && normalizeDiscordId(entry.discordId) === discordId && entry.walletAddress === walletAddress && entry.createdAt === createdAt && (expiresAt === undefined || entry.expiresAt === expiresAt));
+                if (!pending) throw new Error('Verification is no longer pending.');
+                writeTokens(requests.filter(entry => entry !== pending));
+            });
+        } else throw new Error('Unknown operation.');
+        recordAudit(actor, type, { discordId, walletAddress });
+        res.json({ success: true });
+    } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+app.post('/api/admin/royalty-check', requireAdmin, adminWrite, async (req, res) => {
     if (!featureEnabled('royaltyAudit')) return res.status(503).json({ error: 'Manual royalty audits are disabled.' });
     const signature = String(req.body?.signature || '').trim();
     if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) return res.status(400).json({ error: 'Enter a Solana transaction signature.' });
@@ -421,6 +512,7 @@ app.post('/api/admin/royalty-check', requireAdmin, async (req, res) => {
     if (!process.env.SOLANA_RPC_URL) return res.status(503).json({ error: 'Solana RPC is not configured.' });
     try {
         const result = await checkRoyalty(process.env.SOLANA_RPC_URL, signature, salePrice);
+        recordAudit(req.accountAuth.discordId, 'Royalty checked', { signature });
         res.json(result);
     } catch {
         res.status(502).json({ error: 'Unable to obtain the finalized transaction or current royalty metadata from RPC.' });
@@ -536,7 +628,7 @@ app.post('/payment-request', (req, res) => {
 
     // ✅ Create a unique token (stored internally)
     const token = crypto.randomUUID();
-    const expiresAt = Date.now() + 15 * 60 * 1000; // 15 minutes
+    const expiresAt = Date.now() + setting('VERIFICATION_EXPIRATION_MS');
 
     // ✅ Generate random amount to send
     const amount = generateRandomAmount();

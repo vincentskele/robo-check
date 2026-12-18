@@ -37,6 +37,26 @@
         <div class="marketplace-status"><span class="badge" id="marketplaceBadge">Unknown</span><p class="muted" id="marketplaceMessage"></p></div>
         <div id="featureList" class="feature-list"></div>
       </section>
+      <section class="panel table-panel" aria-labelledby="settingsHeading">
+        <div class="section-title"><h2 id="settingsHeading">Settings</h2><button id="reloadSettings" class="secondary">Reload settings</button></div>
+        <p class="muted">Choose Discord channels and roles, and adjust polling and reconciliation intervals. Saved changes apply automatically. Changing a managed role removes its previous assignments during reconciliation.</p>
+        <p id="settingsFeedback" class="muted" role="status"></p>
+        <form id="settingsForm">
+          <div id="settingsFields" class="settings-grid"></div>
+          <button id="saveSettings" type="submit" disabled>Save settings</button>
+        </form>
+      </section>
+      <section class="panel table-panel" aria-labelledby="operationsHeading">
+        <div class="section-title"><h2 id="operationsHeading">Service health and operations</h2><span id="operationFeedback" class="muted" role="status"></span></div>
+        <div id="serviceHealth" class="settings-grid"></div>
+        <dl id="configurationHealth" class="metrics"></dl>
+        <div class="action-buttons">
+          <button data-operation="holderScan">Run holder scan</button>
+          <button data-operation="roleSync">Synchronize Discord roles</button>
+        </div>
+        <h3>Recent operations</h3>
+        <div class="table-scroll"><table><thead><tr><th>Operation</th><th>Target</th><th>Requested</th><th>Status</th></tr></thead><tbody id="operationRows"></tbody></table></div>
+      </section>
       <div class="panels">
         <section class="panel" aria-labelledby="monitorHeading">
           <div class="section-title"><h2 id="monitorHeading">Holder monitoring</h2><span class="badge" id="monitorBadge">Unknown</span></div>
@@ -65,7 +85,16 @@
       </section>
       <section class="panel table-panel">
         <div class="section-title"><h2>Pending verifications</h2><span class="muted" id="pendingCount"></span></div>
-        <div class="table-scroll"><table><thead><tr><th>Discord ID</th><th>Wallet</th><th>Expires</th></tr></thead><tbody id="pendingRows"></tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th>Discord ID</th><th>Wallet</th><th>Expires</th><th>Actions</th></tr></thead><tbody id="pendingRows"></tbody></table></div>
+      </section>
+      <section class="panel table-panel">
+        <div class="section-title"><h2>Marketplace announcement history</h2><span class="muted" id="marketplaceQueue"></span></div>
+        <div class="table-scroll"><table><thead><tr><th>Event</th><th>Transaction</th><th>Received</th><th>Delivery</th></tr></thead><tbody id="marketplaceRows"></tbody></table></div>
+        <p class="fineprint">History covers recent events retained by the marketplace worker.</p>
+      </section>
+      <section class="panel table-panel">
+        <div class="section-title"><h2>Administrator audit log</h2><span class="muted">Last 100 actions</span></div>
+        <div class="table-scroll"><table><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Details</th></tr></thead><tbody id="auditRows"></tbody></table></div>
       </section>
     </div>
   </main>
