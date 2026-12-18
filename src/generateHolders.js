@@ -1,6 +1,7 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { writeJsonAtomic } = require('./atomicJson');
 const { Connection, clusterApiUrl, PublicKey } = require('@solana/web3.js');
 const {
@@ -47,6 +48,10 @@ console.log(`✅ Loaded ${solariansMintList.length} solarian mint(s)`);
 // ----------------------
 const rpcUrl = process.env.SOLANA_RPC_URL || clusterApiUrl('mainnet-beta');
 const connection = new Connection(rpcUrl, 'confirmed');
+const configuredRpcDelay = Number.parseInt(process.env.HOLDER_RPC_DELAY_MS, 10);
+const rpcDelayMs = Number.isFinite(configuredRpcDelay) && configuredRpcDelay >= 0
+  ? configuredRpcDelay
+  : 500;
 
 // ----------------------
 // Function: Get Token Accounts for a Wallet
@@ -54,6 +59,7 @@ const connection = new Connection(rpcUrl, 'confirmed');
 async function getTokenAccounts(wallet, retries = 3) {
   try {
     const pubkey = new PublicKey(wallet);
+    await delay(rpcDelayMs);
     const tokenAccounts = await connection.getParsedTokenAccountsByOwner(
       pubkey,
       { programId: new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') },
