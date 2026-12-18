@@ -9,6 +9,9 @@ let page = 0;
 let loading = false;
 let signedIn = false;
 let sessionVersion = 0;
+let featureVersion = 0;
+let savingFeature = false;
+let currentFeatures = [];
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -36,6 +39,9 @@ function showLogin(message) {
   $('userRows').replaceChildren();
   $('pendingRows').replaceChildren();
   $('royaltyResult').replaceChildren();
+  $('featureList').replaceChildren();
+  currentFeatures = [];
+  $('featureFeedback').textContent = '';
 }
 
 async function request(url, options = {}) {
@@ -60,11 +66,13 @@ function renderMonitor(status) {
   const badge = $('monitorBadge');
   const stale = !status || Date.now() - status.updatedAt > 120000;
   const healthy = !stale && status.subscriptions?.healthy;
-  badge.textContent = stale ? 'Status unavailable' : healthy ? 'Live' : 'Polling fallback';
+  const liveDisabled = status?.subscriptions?.enabled === false;
+  badge.textContent = stale ? 'Status unavailable' : liveDisabled ? 'Scheduled scans' : healthy ? 'Live' : 'Polling fallback';
   badge.className = `badge ${stale ? 'error' : healthy ? 'ok' : 'warn'}`;
   $('monitorMessage').textContent = stale ? 'Waiting for a recent report from the holder scanner.' :
     status.lastScanFailed ? 'The last full scan failed. The previous ownership snapshot is retained.' :
     status.subscriptions?.capacityExceeded ? 'Subscription capacity reached. Scheduled scans cover remaining wallets.' :
+    liveDisabled ? 'Live subscriptions are disabled. Scheduled scans and new wallet checks continue.' :
     healthy ? 'Relevant token changes trigger targeted wallet checks.' : 'Scheduled scans cover unavailable subscriptions.';
   const subscriptions = status?.subscriptions;
   $('monitorMetrics').replaceChildren(
@@ -79,6 +87,65 @@ function renderMonitor(status) {
     metric('Scanner activity', status?.phase === 'full_scan' ? 'Full scan running' : status?.phase === 'priority' ? 'Targeted checks' : status ? 'Waiting for changes' : '—'),
     metric('Last report', date(status?.updatedAt)),
   );
+}
+
+function renderFeatures(features = []) {
+  if (JSON.stringify(currentFeatures) === JSON.stringify(features)) return;
+  currentFeatures = features;
+  const rows = features.map(feature => {
+    const row = element('div', undefined, 'feature-row');
+    const info = element('div');
+    info.append(element('h3', feature.label), element('p', feature.description, 'muted'));
+    const toggle = element('button', feature.enabled ? 'On' : 'Off', 'feature-switch');
+    toggle.type = 'button';
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-label', feature.label);
+    toggle.setAttribute('aria-checked', String(feature.enabled));
+    toggle.dataset.feature = feature.key;
+    toggle.disabled = savingFeature;
+    toggle.addEventListener('click', () => updateFeature(feature));
+    row.append(info, toggle);
+    return row;
+  });
+  $('featureList').replaceChildren(...rows);
+  const auditEnabled = features.find(feature => feature.key === 'royaltyAudit')?.enabled !== false;
+  $('royaltyForm').hidden = !auditEnabled;
+  $('royaltyDisabled').hidden = auditEnabled;
+}
+
+function renderMarketplace(status) {
+  const labels = { disabled: ['Disabled', ''], active: ['Active', 'ok'], starting: ['Starting', 'warn'], pausing: ['Pausing', 'warn'], waiting: ['Waiting', 'warn'], error: ['Retrying', 'error'] };
+  const [label, style] = labels[status?.state] || ['Awaiting status', 'warn'];
+  $('marketplaceBadge').textContent = label;
+  $('marketplaceBadge').className = `badge ${style}`;
+  $('marketplaceMessage').textContent = status?.message || 'Waiting for the marketplace service to report its state.';
+}
+
+async function updateFeature(feature) {
+  if (savingFeature) return;
+  savingFeature = true;
+  featureVersion++;
+  const version = sessionVersion;
+  for (const button of $('featureList').querySelectorAll('button')) button.disabled = true;
+  $('featureFeedback').textContent = 'Saving…';
+  try {
+    const result = await request(`/api/admin/features/${encodeURIComponent(feature.key)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !feature.enabled }),
+    });
+    if (version !== sessionVersion) return;
+    renderFeatures(result.features);
+    $('featureFeedback').textContent = `${feature.label} ${feature.enabled ? 'disabled' : 'enabled'}.`;
+  } catch (error) {
+    if (version === sessionVersion) $('featureFeedback').textContent = error.message;
+  } finally {
+    savingFeature = false;
+    if (version === sessionVersion) {
+      for (const button of $('featureList').querySelectorAll('button')) button.disabled = false;
+      [...$('featureList').querySelectorAll('button')].find(button => button.dataset.feature === feature.key)?.focus();
+      void refresh();
+    }
+  }
 }
 
 function emptyRow(columns, message) {
@@ -114,7 +181,7 @@ function renderUsers() {
   $('next').disabled = start + pageSize >= filtered.length;
 }
 
-function renderOverview(data) {
+function renderOverview(data, refreshFeatures = true) {
   signedIn = true;
   $('login').hidden = true;
   $('dashboard').hidden = false;
@@ -125,6 +192,8 @@ function renderOverview(data) {
   users = data.users.sort((a, b) => latestVerification(b) - latestVerification(a));
   renderUsers();
   renderMonitor(data.monitoring);
+  if (refreshFeatures) renderFeatures(data.features);
+  renderMarketplace(data.marketplace);
   const pending = data.pending.sort((a, b) => a.expiresAt - b.expiresAt);
   $('pendingCount').textContent = `${number(pending.length)} active`;
   const pendingRows = pending.map(item => {
@@ -141,10 +210,11 @@ async function refresh() {
   if (loading) return;
   loading = true;
   const version = sessionVersion;
+  const settingsVersion = featureVersion;
   $('refresh').disabled = true;
   try {
     const overview = await request('/api/admin/overview');
-    if (version === sessionVersion) renderOverview(overview);
+    if (version === sessionVersion) renderOverview(overview, !savingFeature && settingsVersion === featureVersion);
   } catch (error) {
     if (signedIn) $('updated').textContent = error.message;
     else if ($('loginStatus').textContent === 'Checking administrator access…') showLogin(error.message);

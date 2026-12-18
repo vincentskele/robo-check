@@ -8,6 +8,8 @@ const {
 } = require('discord.js');
 const fs = require('fs');
 const WebSocket = require('ws');
+const { startMarketplaceFeed } = require('./marketplaceFeed');
+const { featureEnabled, featureSettingsFile } = require('./featureSettings');
 const {
   holdersFile: holdersFilePath,
   verifiedFile: verifiedFilePath,
@@ -74,6 +76,7 @@ function getHolderTitles(holder) {
 // === Function to Check and Update Roles ===
 async function reconcileRoles(discordIds) {
   try {
+  if (!featureEnabled('discordRoleSync')) return;
   console.log("🔄 Checking for role updates...");
 
   const guild = await client.guilds.fetch(process.env.GUILD_ID);
@@ -150,6 +153,7 @@ async function reconcileRoles(discordIds) {
 
   for (const [userId, member] of members) {
     try {
+      if (!featureEnabled('discordRoleSync')) return;
       // --- Holder Role ---
       if (holderDiscordIds.has(userId) && !member.roles.cache.has(holderRole.id)) {
         await member.roles.add(holderRole);
@@ -160,6 +164,7 @@ async function reconcileRoles(discordIds) {
       }
 
       // --- Verified Role ---
+      if (!featureEnabled('discordRoleSync')) return;
       if (verifiedDiscordIds.has(userId) && !member.roles.cache.has(verifiedRole.id)) {
         await member.roles.add(verifiedRole);
         console.log(`✅ Assigned verified role to ${member.user.tag}`);
@@ -172,6 +177,7 @@ async function reconcileRoles(discordIds) {
       const currentTitles = getHolderTitles(holderEntriesByDiscordId.get(userId));
 
       for (const { expectedTitle, role } of titleRoles) {
+        if (!featureEnabled('discordRoleSync')) return;
         const hasTitle = currentTitles.has(expectedTitle);
         const hasRole = member.roles.cache.has(role.id);
 
@@ -197,6 +203,7 @@ const pendingRoleIds = new Set();
 let fullRoleUpdatePending = false;
 let updatingRoles = false;
 async function updateRoles(discordIds) {
+  if (!featureEnabled('discordRoleSync')) return;
   if (discordIds) {
     for (const id of discordIds) pendingRoleIds.add(id);
   } else {
@@ -234,19 +241,23 @@ function readRoleState() {
 
 function watchRoleData() {
   let previous = null;
+  let previouslyEnabled = featureEnabled('discordRoleSync');
   const check = () => {
     try {
+      const enabled = featureEnabled('discordRoleSync');
+      const resumed = enabled && !previouslyEnabled;
+      previouslyEnabled = enabled;
       const current = readRoleState();
       if (!current) return;
-      if (!previous) {
+      if (!previous || resumed) {
         previous = current;
-        updateRoles();
+        if (enabled) updateRoles();
         return;
       }
       const changed = [...new Set([...previous.keys(), ...current.keys()])]
         .filter(id => previous.get(id) !== current.get(id));
       previous = current;
-      if (changed.length) updateRoles(changed);
+      if (enabled && changed.length) updateRoles(changed);
     } catch (error) {
       console.error('❌ Failed to read changed role data:', error.message);
     }
@@ -256,7 +267,7 @@ function watchRoleData() {
   } catch (error) {
     console.error('❌ Failed to read initial role data:', error.message);
   }
-  for (const file of [verifiedFilePath, holdersFilePath]) {
+  for (const file of [verifiedFilePath, holdersFilePath, featureSettingsFile]) {
     fs.watchFile(file, { interval: 1000 }, check);
   }
 }
@@ -278,8 +289,9 @@ function connectWebSocket() {
       if (message.status === "confirmed" && message.discordId) {
         console.log(`✅ Verification confirmed for Discord ID: ${message.discordId}`);
 
+        if (!featureEnabled('verificationMessages')) return;
         const user = await client.users.fetch(message.discordId);
-        if (user) {
+        if (user && featureEnabled('verificationMessages')) {
           await user.send(`🎉 **You have been successfully verified!**\n` +
             `✅ Your wallet \`${message.walletAddress}\` is now linked.\n` +
             `🔗 **Transaction ID:** \`${message.txId}\`\n`);
@@ -308,6 +320,7 @@ client.once('ready', async () => {
 
   watchRoleData();
   connectWebSocket();
+  startMarketplaceFeed(client).catch(error => console.error('❌ Marketplace feed startup failed:', error.message));
   // Initial role check
   await updateRoles();
 

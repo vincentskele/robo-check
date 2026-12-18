@@ -31,6 +31,12 @@
         <article><p>Linked Solarians</p><strong id="solarians">—</strong><small id="collection"></small></article>
         <article><p>Pending verifications</p><strong id="pending">—</strong></article>
       </div>
+      <section class="panel feature-panel" aria-labelledby="featuresHeading">
+        <div class="section-title"><h2 id="featuresHeading">Feature controls</h2><p id="featureFeedback" class="muted" role="status"></p></div>
+        <p class="muted">Changes are saved and applied automatically.</p>
+        <div class="marketplace-status"><span class="badge" id="marketplaceBadge">Unknown</span><p class="muted" id="marketplaceMessage"></p></div>
+        <div id="featureList" class="feature-list"></div>
+      </section>
       <div class="panels">
         <section class="panel" aria-labelledby="monitorHeading">
           <div class="section-title"><h2 id="monitorHeading">Holder monitoring</h2><span class="badge" id="monitorBadge">Unknown</span></div>
@@ -40,6 +46,7 @@
         <section class="panel" aria-labelledby="royaltyHeading">
           <div class="section-title"><h2 id="royaltyHeading">Royalty audit</h2></div>
           <p class="muted">Check native SOL payments against the Solarian’s current on-chain royalty settings.</p>
+          <p class="fineprint" id="royaltyDisabled" hidden>Manual royalty audits are disabled in Feature controls.</p>
           <form id="royaltyForm">
             <label for="signature">Transaction signature</label>
             <input id="signature" name="signature" required placeholder="Paste a Solana transaction signature" autocomplete="off" spellcheck="false">

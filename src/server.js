@@ -7,6 +7,8 @@ const { execFileSync } = require('child_process');
 const { PublicKey } = require('@solana/web3.js');
 const { createAdminAccess } = require('./adminAccess');
 const { checkRoyalty, parseSalePrice } = require('./royalties');
+const { MarketplaceInbox, marketplaceSignatures, marketplaceWebhookAuth, validWebhookAuth } = require('./marketplaceInbox');
+const { featureEnabled, listFeatures, setFeature, marketplaceEnabled } = require('./featureSettings');
 const { solariansMintList } = require('./data/solarians-mintlist.json');
 const { writeJsonAtomic, withFileLock } = require('./atomicJson');
 const {
@@ -177,6 +179,29 @@ function buildAccountResponse(discordId) {
         holderTokens: Array.isArray(holder?.tokens) ? holder.tokens.length : 0,
     };
 }
+
+// Helius pushes raw marketplace transactions here. Persist relevant signatures
+// before acknowledging the batch; the Discord bot decodes and posts them.
+const marketplaceInbox = new MarketplaceInbox(path.join(dataDir, 'marketplace-inbox.json'));
+const webhookAuth = marketplaceWebhookAuth(ACCOUNT_TOKEN_SECRET);
+app.post('/api/marketplace/webhook', (req, res, next) => {
+    if (!validWebhookAuth(req.headers.authorization, webhookAuth)) return res.sendStatus(401);
+    next();
+}, express.json({ limit: '10mb' }), (req, res) => {
+    if (!Array.isArray(req.body)) return res.status(400).json({ error: 'Expected a transaction array.' });
+    try {
+        if (!marketplaceEnabled()) {
+            res.setHeader('X-Robo-Check-Marketplace', 'disabled');
+            return res.sendStatus(200);
+        }
+        marketplaceInbox.enqueue(marketplaceSignatures(req.body));
+        res.setHeader('X-Robo-Check-Marketplace', 'ready');
+        res.sendStatus(200);
+    } catch (error) {
+        console.error('❌ Marketplace webhook inbox failed:', error.message);
+        res.sendStatus(503);
+    }
+});
 
 // ✅ Middleware
 app.use(express.json());
@@ -376,6 +401,8 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
         }));
         const statusFile = path.join(dataDir, 'holder-status.json');
         const monitoring = fs.existsSync(statusFile) ? JSON.parse(fs.readFileSync(statusFile, 'utf8')) : null;
+        const marketplaceStatusFile = path.join(dataDir, 'marketplace-status.json');
+        const marketplace = fs.existsSync(marketplaceStatusFile) ? JSON.parse(fs.readFileSync(marketplaceStatusFile, 'utf8')) : null;
         res.json({
             counts: {
                 accounts: users.length, wallets: new Set(users.flatMap(user => user.wallets.map(wallet => wallet.walletAddress))).size,
@@ -384,7 +411,7 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
                     .flatMap(holder => (holder.tokens || []).map(token => token.mint))).size,
                 collection: solariansMintList.length, pending: pending.length,
             },
-            monitoring, users, pending,
+            monitoring, marketplace, features: listFeatures(), users, pending,
         });
     } catch (error) {
         console.error('❌ Admin overview failed:', error.message);
@@ -392,7 +419,20 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
     }
 });
 
+app.patch('/api/admin/features/:key', requireAdmin, (req, res) => {
+    if (req.headers.origin && req.headers.origin !== getServerOrigin()) return res.status(403).json({ error: 'Invalid request origin.' });
+    if (!req.is('application/json') || typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'A boolean enabled value is required.' });
+    try {
+        if (!listFeatures().some(feature => feature.key === req.params.key)) return res.status(400).json({ error: 'Unknown feature.' });
+        res.json({ features: setFeature(req.params.key, req.body.enabled, req.accountAuth.discordId) });
+    } catch (error) {
+        console.error('❌ Feature settings update failed:', error.message);
+        res.status(500).json({ error: 'Unable to save feature settings.' });
+    }
+});
+
 app.post('/api/admin/royalty-check', requireAdmin, async (req, res) => {
+    if (!featureEnabled('royaltyAudit')) return res.status(503).json({ error: 'Manual royalty audits are disabled.' });
     const signature = String(req.body?.signature || '').trim();
     if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) return res.status(400).json({ error: 'Enter a Solana transaction signature.' });
     let salePrice;
@@ -541,6 +581,8 @@ app.post('/payment-request', (req, res) => {
             receivingAddress: existingRequest.receivingAddress || RECEIVING_ADDRESS || normalizedWalletAddress,
         });
     }
+
+    if (!featureEnabled('verificationRequests')) return res.status(503).json({ error: 'New wallet verifications are temporarily paused.' });
 
     // ✅ Create a unique token (stored internally)
     const token = crypto.randomUUID();

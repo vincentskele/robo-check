@@ -4,6 +4,11 @@ node_modules/
 src/data/holders.json
 src/data/wallet-holdings.json
 src/data/holder-status.json
+src/data/marketplace-inbox.json
+src/data/marketplace-outbox.json
+src/data/marketplace-webhook.json
+src/data/marketplace-status.json
+src/data/feature-settings.json
 src/data/verified.json
 src/data/tokens.json
 src/data/metadata.json

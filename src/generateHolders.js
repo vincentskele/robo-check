@@ -5,6 +5,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { writeJsonAtomic } = require('./atomicJson');
 const { Connection, clusterApiUrl, PublicKey } = require('@solana/web3.js');
 const { HolderSubscriptions, TOKEN_PROGRAM } = require('./holderSubscriptions');
+const { featureEnabled } = require('./featureSettings');
 const {
   dataDir,
   holdersFile,
@@ -152,6 +153,7 @@ function publishAccountSnapshot(file, records, previous) {
 }
 
 function syncWallets(accounts) {
+  monitor.setEnabled(featureEnabled('liveHolderMonitoring'));
   const wallets = new Set([...accounts.values()].flatMap(account => account.wallets.map(wallet => wallet.walletAddress)));
   for (const wallet of pendingChecks.keys()) if (!wallets.has(wallet)) pendingChecks.delete(wallet);
   for (const wallet of cachedWalletTokens.keys()) if (!wallets.has(wallet)) cachedWalletTokens.delete(wallet);
@@ -320,6 +322,7 @@ async function runHolderChecks() {
   if (running) return;
   running = true;
   try {
+    monitor.setEnabled(featureEnabled('liveHolderMonitoring'));
     const now = Date.now();
     const scanInterval = monitor.healthy ? intervalMs : fallbackIntervalMs;
     if (now >= fullScanRetryAfter && (fullScanRequested || now - lastFullScan >= scanInterval)) {

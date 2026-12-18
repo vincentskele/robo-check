@@ -167,8 +167,8 @@ async function tensorSale(rpcUrl, signature, transaction, transfer) {
   }
 }
 
-async function rpcCall(rpcUrl, method, params) {
-  const response = await fetch(rpcUrl, {
+async function rpcCall(rpcUrl, method, params, request = fetch) {
+  const response = await request(rpcUrl, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 'royalty-check', method, params }),
     signal: AbortSignal.timeout(25000),

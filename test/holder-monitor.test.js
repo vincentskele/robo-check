@@ -321,6 +321,11 @@ test('subscription manager shards more than 1,000 wallet filters and cleans up r
     rpc.accountEvent(sharedAccount);
     await eventually(() => changes.length === 2, 'both prior and current token account authorities');
     assert.deepEqual(new Set(changes), new Set([wallet, other]));
+    monitor.setEnabled(false);
+    await eventually(() => rpc.subscriptions.size === 0 && !monitor.healthy, 'live monitoring disabled');
+    assert.equal(monitor.status().enabled, false);
+    monitor.setEnabled(true);
+    await eventually(() => monitor.healthy && rpc.watching('account', sharedAccount), 'live monitoring restored');
   } finally {
     monitor.setWallets([]);
     await rpc.close();

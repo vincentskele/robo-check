@@ -132,7 +132,7 @@ test('admin routes require authorization and support Discord login, overview, an
   const child = spawn(process.execPath, ['--require', preload, 'src/server.js'], {
     cwd: path.resolve(__dirname, '..'), env: { ...process.env, PORT: String(port), BASE_URL: base, TOKEN: 'test-bot-token',
       DISCORD_ACCOUNT_TOKEN_SECRET: secret, DISCORD_CLIENT_ID: adminId, DISCORD_CLIENT_SECRET: 'test-client-secret',
-      ADMIN_DISCORD_IDS: adminId, ROBO_CHECK_DATA_DIR: dir, SOLANA_RPC_URL: `http://127.0.0.1:${rpc.address().port}` },
+      ADMIN_DISCORD_IDS: adminId, ROBO_CHECK_DATA_DIR: dir, SOLANA_RPC_URL: `http://127.0.0.1:${rpc.address().port}`, SOLARIAN_MARKETPLACE_FEED_ENABLED: 'false' },
     stdio: 'ignore',
   });
   const tokenFor = id => {
@@ -143,6 +143,9 @@ test('admin routes require authorization and support Discord login, overview, an
   const audit = (headers, body = { signature, salePrice: '1' }) => fetch(`${base}/api/admin/royalty-check`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
   });
+  const toggle = (headers, key, enabled) => fetch(`${base}/api/admin/features/${key}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ enabled }),
+  });
   try {
     let ready = false;
     for (let i = 0; i < 50; i++) {
@@ -151,11 +154,20 @@ test('admin routes require authorization and support Discord login, overview, an
       await delay(100);
     }
     assert.ok(ready);
+    for (const route of ['/holders', '/holders.html']) {
+      const response = await fetch(`${base}${route}`, { redirect: 'manual' });
+      assert.equal(response.headers.get('location'), 'https://volt.solarians.world/verified-holders');
+    }
+    assert.equal((await fetch(`${base}/api/holders`)).status, 401);
+    assert.equal((await fetch(`${base}/api/discord-username/${adminId}`)).status, 401);
+    assert.equal((await fetch(`${base}/api/holders`, { headers: { Authorization: `Bearer ${tokenFor(adminId)}` } })).status, 401);
     assert.match(await (await fetch(`${base}/admin`)).text(), /Royalty audit/);
     assert.equal((await overview()).status, 401);
     assert.equal((await overview({ headers: { Authorization: `Bearer ${tokenFor(memberId)}` } })).status, 403);
     assert.equal((await audit({})).status, 401);
     assert.equal((await audit({ Authorization: `Bearer ${tokenFor(memberId)}` })).status, 403);
+    assert.equal((await toggle({}, 'marketplaceFeed', true)).status, 401);
+    assert.equal((await toggle({ Authorization: `Bearer ${tokenFor(memberId)}` }, 'marketplaceFeed', true)).status, 403);
     assert.equal(calls, 0);
     const login = await fetch(`${base}/auth/discord?admin=1`, { redirect: 'manual' });
     const state = new URL(login.headers.get('location')).searchParams.get('state');
@@ -173,6 +185,22 @@ test('admin routes require authorization and support Discord login, overview, an
     assert.deepEqual(data.counts, { accounts: 1, wallets: 1, holders: 1, solarians: 1, collection: 9900, pending: 1 });
     assert.equal(data.monitoring.subscriptions.healthy, true);
     assert.equal(data.users[0].wallets[0].walletAddress, buyer);
+    assert.equal(data.features.find(feature => feature.key === 'marketplaceFeed').enabled, false);
+    assert.equal((await toggle(headers, 'unknown', true)).status, 400);
+    assert.equal((await toggle(headers, 'marketplaceFeed', 'true')).status, 400);
+    assert.equal((await toggle({ ...headers, Origin: 'https://other.example' }, 'marketplaceFeed', true)).status, 403);
+    assert.equal((await toggle(headers, 'marketplaceFeed', true)).status, 200);
+    assert.equal((await (await overview({ headers })).json()).features.find(feature => feature.key === 'marketplaceFeed').enabled, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'feature-settings.json'), 'utf8')).marketplaceFeed.enabled, true);
+    assert.equal((await toggle(headers, 'royaltyAudit', false)).status, 200);
+    assert.equal((await audit(headers)).status, 503);
+    assert.equal((await toggle(headers, 'royaltyAudit', true)).status, 200);
+    assert.equal((await toggle(headers, 'verificationRequests', false)).status, 200);
+    const pausedRequest = await fetch(`${base}/payment-request`, {
+      method: 'POST', headers: { Authorization: `Bearer ${tokenFor(adminId)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discordId: adminId, walletAddress: wallet() }),
+    });
+    assert.equal(pausedRequest.status, 503);
     assert.equal((await audit(headers, { signature: 'invalid' })).status, 400);
     assert.equal((await audit(headers, { signature, salePrice: '-1' })).status, 400);
     assert.equal(calls, 0);

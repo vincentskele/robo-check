@@ -155,15 +155,17 @@ class HolderSubscriptions {
     this.tokenAccounts = new Map();
     this.sockets = [];
     this.uncovered = false;
+    this.enabled = true;
   }
 
   get healthy() {
-    return !this.uncovered && this.sockets.every(socket => !socket.desired.size || socket.healthy);
+    return this.enabled && !this.uncovered && this.sockets.every(socket => !socket.desired.size || socket.healthy);
   }
 
   status() {
     return {
       healthy: this.healthy,
+      enabled: this.enabled,
       watchedWallets: this.wallets.size,
       activeSubscriptions: this.sockets.reduce((sum, socket) => sum + socket.active.size, 0),
       connectedSockets: this.sockets.filter(socket => socket.socket?.readyState === WebSocket.OPEN).length,
@@ -176,6 +178,12 @@ class HolderSubscriptions {
     for (const wallet of this.tokenAccounts.keys()) {
       if (!this.wallets.has(wallet)) this.tokenAccounts.delete(wallet);
     }
+    this.sync();
+  }
+
+  setEnabled(enabled) {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
     this.sync();
   }
 
@@ -198,11 +206,11 @@ class HolderSubscriptions {
 
   sync() {
     const desired = new Map();
-    for (const wallet of this.wallets) {
+    for (const wallet of this.enabled ? this.wallets : []) {
       const watch = { key: `program:${wallet}`, type: 'program', wallet };
       desired.set(watch.key, watch);
     }
-    for (const [wallet, accounts] of this.tokenAccounts) {
+    for (const [wallet, accounts] of this.enabled ? this.tokenAccounts : []) {
       for (const { address } of accounts) {
         const key = `account:${address}`;
         if (!desired.has(key)) desired.set(key, { key, type: 'account', address, wallets: new Set() });
@@ -234,6 +242,7 @@ class HolderSubscriptions {
   }
 
   notify(watch, value) {
+    if (!this.enabled) return;
     if (watch.type === 'account') {
       for (const wallet of watch.wallets) {
         if (this.wallets.has(wallet)) this.onWalletChange(wallet);
