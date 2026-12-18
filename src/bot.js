@@ -7,11 +7,13 @@ const {
   SlashCommandBuilder
 } = require('discord.js');
 const fs = require('fs');
-const path = require('path');
 const WebSocket = require('ws');
 const {
+  holdersFile: holdersFilePath,
+  verifiedFile: verifiedFilePath,
   buildVerifiedAccountIndex,
   readVerifiedEntries,
+  readHolders,
 } = require('./accountStore');
 
 // === Load and Validate Environment Variables ===
@@ -38,10 +40,6 @@ const client = new Client({
 console.log(`🌎 API_BASE_URL: ${API_BASE_URL}`);
 console.log(`🔗 WEBSOCKET_URL: ${WEBSOCKET_URL}`);
 
-// === Define File Paths for Data Storage ===
-const holdersFilePath = path.join(__dirname, 'data', 'holders.json');
-const verifiedFilePath = path.join(__dirname, 'data', 'verified.json');
-
 // === Register Slash Commands on Startup ===
 const commands = [
   new SlashCommandBuilder()
@@ -64,10 +62,17 @@ const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
   }
 })();
 
+function getHolderTitles(holder) {
+  return new Set(
+    (Array.isArray(holder?.tokens) ? holder.tokens : [])
+      .map(token => token.metadata?.attributes?.find(attr => attr.trait_type === 'Title')?.value)
+      .filter(Boolean)
+      .map(title => String(title).toLowerCase())
+  );
+}
+
 // === Function to Check and Update Roles ===
-async function updateRoles() {
-  if (updateRoles.running) return;
-  updateRoles.running = true;
+async function reconcileRoles(discordIds) {
   try {
   console.log("🔄 Checking for role updates...");
 
@@ -91,8 +96,7 @@ async function updateRoles() {
       console.warn('⚠️ Holder or verified data is missing; skipping role updates.');
       return;
     }
-    holders = JSON.parse(fs.readFileSync(holdersFilePath, 'utf8'));
-    if (!Array.isArray(holders)) throw new Error('Invalid holders data.');
+    holders = readHolders();
     verified = readVerifiedEntries();
   } catch (err) {
     console.error("❌ Error reading JSON files:", err);
@@ -131,7 +135,18 @@ async function updateRoles() {
     }
   }
 
-  const members = await guild.members.fetch();
+  const members = discordIds ? new Map() : await guild.members.fetch();
+  if (discordIds) {
+    for (const id of discordIds) {
+      try {
+        const member = await guild.members.fetch(id);
+        members.set(id, member);
+      } catch (error) {
+        // The verified account may no longer belong to this guild.
+        if (error.code !== 10007) console.error('❌ Failed to fetch member for role update:', error.message);
+      }
+    }
+  }
 
   for (const [userId, member] of members) {
     try {
@@ -154,13 +169,7 @@ async function updateRoles() {
       }
 
       // --- NFT Title Roles ---
-      const holderEntry = holderEntriesByDiscordId.get(userId);
-      const currentTitles = new Set(
-        (Array.isArray(holderEntry?.tokens) ? holderEntry.tokens : [])
-          .map(token => token.metadata?.attributes?.find(attr => attr.trait_type === 'Title')?.value)
-          .filter(Boolean)
-          .map(title => String(title).toLowerCase())
-      );
+      const currentTitles = getHolderTitles(holderEntriesByDiscordId.get(userId));
 
       for (const { expectedTitle, role } of titleRoles) {
         const hasTitle = currentTitles.has(expectedTitle);
@@ -180,8 +189,75 @@ async function updateRoles() {
   }
   } catch (error) {
     console.error('❌ Role update failed:', error);
+  }
+}
+
+// Queue targeted updates while a scheduled reconciliation is running.
+const pendingRoleIds = new Set();
+let fullRoleUpdatePending = false;
+let updatingRoles = false;
+async function updateRoles(discordIds) {
+  if (discordIds) {
+    for (const id of discordIds) pendingRoleIds.add(id);
+  } else {
+    fullRoleUpdatePending = true;
+  }
+  if (updatingRoles) return;
+  updatingRoles = true;
+  try {
+    while (fullRoleUpdatePending || pendingRoleIds.size) {
+      const targets = fullRoleUpdatePending ? null : [...pendingRoleIds];
+      fullRoleUpdatePending = false;
+      pendingRoleIds.clear();
+      await reconcileRoles(targets);
+    }
   } finally {
-    updateRoles.running = false;
+    updatingRoles = false;
+  }
+}
+
+// Detect role-relevant changes when the listener or holder scanner publishes data.
+// Comparing the persisted snapshots also recovers from a missed WebSocket message.
+function readRoleState() {
+  if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) return null;
+  const state = new Map();
+  for (const id of buildVerifiedAccountIndex(readVerifiedEntries()).keys()) {
+    state.set(id, 'verified');
+  }
+  for (const holder of readHolders()) {
+    const id = String(holder.discordId);
+    const titles = [...getHolderTitles(holder)].sort();
+    state.set(id, JSON.stringify([state.has(id), titles]));
+  }
+  return state;
+}
+
+function watchRoleData() {
+  let previous = null;
+  const check = () => {
+    try {
+      const current = readRoleState();
+      if (!current) return;
+      if (!previous) {
+        previous = current;
+        updateRoles();
+        return;
+      }
+      const changed = [...new Set([...previous.keys(), ...current.keys()])]
+        .filter(id => previous.get(id) !== current.get(id));
+      previous = current;
+      if (changed.length) updateRoles(changed);
+    } catch (error) {
+      console.error('❌ Failed to read changed role data:', error.message);
+    }
+  };
+  try {
+    previous = readRoleState();
+  } catch (error) {
+    console.error('❌ Failed to read initial role data:', error.message);
+  }
+  for (const file of [verifiedFilePath, holdersFilePath]) {
+    fs.watchFile(file, { interval: 1000 }, check);
   }
 }
 
@@ -230,6 +306,8 @@ function connectWebSocket() {
 client.once('ready', async () => {
   console.log(`✅ Logged in as ${client.user.tag}`);
 
+  watchRoleData();
+  connectWebSocket();
   // Initial role check
   await updateRoles();
 
@@ -238,8 +316,6 @@ client.once('ready', async () => {
   setInterval(updateRoles, interval);
   console.log(`⏳ Role updates will run every ${interval / 60000} minutes.`);
 
-  // Connect WebSocket for verification confirmations
-  connectWebSocket();
 });
 
 // === Load Interaction Handler ===

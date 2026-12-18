@@ -5,57 +5,46 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { writeJsonAtomic } = require('./atomicJson');
 const { Connection, clusterApiUrl, PublicKey } = require('@solana/web3.js');
 const {
-  getAccountByDiscordId,
+  dataDir,
+  holdersFile,
   buildVerifiedAccountIndex,
   readVerifiedEntries,
-  normalizeDiscordId,
+  readHolders,
 } = require('./accountStore');
 
-// ----------------------
-// Define Paths using process.cwd() so we work from your project root
-// ----------------------
-const dataDir = path.join(process.cwd(), 'src/data');
-const holdersFile = path.join(dataDir, 'holders.json');
-const solariansFile = path.join(dataDir, 'solarians-mintlist.json');
-
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
-
-// ----------------------
-// Function: Load Solarians Mint List
-// ----------------------
-function loadSolariansMintList() {
-  if (!fs.existsSync(solariansFile)) {
-    console.error(`❌ Missing file: ${solariansFile}`);
-    process.exit(1);
-  }
-  const solariansData = require(solariansFile);
-  const solariansMintList = solariansData.solariansMintList || [];
-  if (solariansMintList.length === 0) {
-    console.error('❌ solariansMintList is empty!');
-    process.exit(1);
-  }
-  return solariansMintList;
-}
-
-const solariansMintList = loadSolariansMintList();
+const { solariansMintList } = require('./data/solarians-mintlist.json');
 const solarianMints = new Set(solariansMintList);
-console.log(`✅ Loaded ${solariansMintList.length} solarian mint(s)`);
+if (!solarianMints.size) throw new Error('Solarians mint list is empty.');
+console.log(`✅ Loaded ${solarianMints.size} solarian mint(s)`);
 
-// ----------------------
-// Setup Solana Connection
-// ----------------------
 const rpcUrl = process.env.SOLANA_RPC_URL || clusterApiUrl('mainnet-beta');
 const connection = new Connection(rpcUrl, 'confirmed');
+const rpcHostname = new URL(rpcUrl).hostname;
+const supportsDas = ['mainnet.helius-rpc.com', 'devnet.helius-rpc.com', 'rpc.helius.xyz'].includes(rpcHostname);
+const batchSize = 1000;
+const batchCreditCost = 10 * Math.ceil(solarianMints.size / batchSize);
 const configuredRpcDelay = Number.parseInt(process.env.HOLDER_RPC_DELAY_MS, 10);
 const rpcDelayMs = Number.isFinite(configuredRpcDelay) && configuredRpcDelay >= 0
   ? configuredRpcDelay
   : 500;
 
-// ----------------------
-// Function: Get Token Accounts for a Wallet
-// ----------------------
+const priorityInterval = 2000;
+const priorityRetryInterval = 30000;
+const knownAccounts = new Map();
+const retryAfter = new Map();
+
+function readAccounts() {
+  return buildVerifiedAccountIndex(readVerifiedEntries());
+}
+
+function walletSignature(account) {
+  return account?.wallets.map(wallet => `${wallet.walletAddress}:${wallet.verifiedAt}`).sort().join(',') || '';
+}
+
+function readMetadata() {
+  return JSON.parse(fs.readFileSync(path.join(dataDir, 'metadata.json'), 'utf8'));
+}
+
 async function getTokenAccounts(wallet, retries = 3) {
   try {
     const pubkey = new PublicKey(wallet);
@@ -67,93 +56,165 @@ async function getTokenAccounts(wallet, retries = 3) {
     );
     return tokenAccounts.value
       .filter(acc => acc.account.data.parsed.info.tokenAmount.uiAmount > 0)
-      .map(acc => acc.account.data.parsed.info.mint);
+      .map(acc => acc.account.data.parsed.info.mint)
+      .filter(mint => solarianMints.has(mint));
   } catch (err) {
     console.error(`❌ Error fetching tokens for wallet ${wallet}: ${err.message}`);
-    if (retries > 0) {
-      console.log(`🔄 Retrying (${retries} attempt(s) left)...`);
-      return getTokenAccounts(wallet, retries - 1);
-    }
+    if (retries > 0) return getTokenAccounts(wallet, retries - 1);
     throw err;
   }
 }
-// ----------------------
-// Function: Generate Holders List
-// ----------------------
-async function generateHoldersList() {
-  if (generateHoldersList.running) return;
-  generateHoldersList.running = true;
-  try {
-  console.log(`🔄 Running generateHoldersList at ${new Date().toLocaleString()}`);
 
-  const verifiedEntries = readVerifiedEntries();
-  const accounts = [...buildVerifiedAccountIndex(verifiedEntries).values()];
-  console.log(`✅ Loaded ${verifiedEntries.length} verified entr${verifiedEntries.length === 1 ? 'y' : 'ies'} across ${accounts.length} account(s)`);
-
-  const holders = [];
-
-  const metadataMap = JSON.parse(fs.readFileSync(path.join(dataDir, 'metadata.json'), 'utf8'));
-
-  for (const account of accounts) {
-    const discordId = normalizeDiscordId(account.discordId);
-    const walletList = Array.isArray(account.wallets) ? account.wallets : [];
-    const tokenMap = new Map();
-
-    console.log(`🔎 Checking ${walletList.length} wallet(s) for Discord ID ${discordId}`);
-
-    for (const wallet of walletList) {
-      console.log(`   ↳ Wallet: ${wallet.walletAddress}`);
-      const tokens = await getTokenAccounts(wallet.walletAddress);
-      const matchingTokens = tokens.filter(token => solarianMints.has(token));
-      matchingTokens.forEach((mint) => {
-        if (!tokenMap.has(mint)) {
-          tokenMap.set(mint, {
-            mint,
-            metadata: metadataMap[mint] || null,
-          });
-        }
-      });
-    }
-
-    if (tokenMap.size > 0) {
-      const latestAccount = getAccountByDiscordId(discordId, verifiedEntries) || account;
-      holders.push({
-        walletAddress: latestAccount.primaryWalletAddress || latestAccount.walletAddress || null,
-        primaryWalletAddress: latestAccount.primaryWalletAddress || latestAccount.walletAddress || null,
-        wallets: walletList,
-        discordId,
-        twitterHandle: latestAccount.twitterHandle || null,
-        tokens: [...tokenMap.values()],
-      });
-
-      console.log(`✅ Discord ID ${discordId} holds ${tokenMap.size} solarian token(s) across ${walletList.length} wallet(s).`);
-    } else {
-      console.log(`⚠️ Discord ID ${discordId} holds no solarian tokens across linked wallets.`);
+async function getAssetBatch(ids) {
+  await delay(Math.max(rpcDelayMs, 650));
+  const response = await fetch(rpcUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 'holders', method: 'getAssetBatch', params: { ids } }),
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!response.ok) throw new Error(`Helius asset batch returned HTTP ${response.status}.`);
+  const { result } = await response.json();
+  if (!Array.isArray(result)) throw new Error('Helius asset batch returned an invalid result.');
+  const expected = new Set(ids);
+  for (const asset of result) {
+    if (!expected.delete(asset?.id) || (!asset.burnt && !asset.ownership?.owner)) {
+      throw new Error('Helius asset batch returned incomplete ownership data.');
     }
   }
+  if (expected.size) throw new Error('Helius asset batch omitted requested mints.');
+  return result;
+}
 
-  try {
-    writeJsonAtomic(holdersFile, holders);
-    console.log(`🎉 Holders list updated at ${new Date().toLocaleString()}`);
-    console.log(`📝 File written to: ${holdersFile}`);
-  } catch (err) {
-    console.error(`❌ Failed to write holders file: ${err.message}`);
-  }
-  } catch (error) {
-    console.error('❌ Holder generation failed; keeping the previous holders list:', error);
-  } finally {
-    generateHoldersList.running = false;
+function buildHolder(account, walletTokens, metadata) {
+  const mints = new Set(account.wallets.flatMap(wallet => walletTokens.get(wallet.walletAddress)));
+  if (!mints.size) return null;
+  return {
+    walletAddress: account.primaryWalletAddress || account.walletAddress || null,
+    primaryWalletAddress: account.primaryWalletAddress || account.walletAddress || null,
+    wallets: account.wallets,
+    discordId: account.discordId,
+    twitterHandle: account.twitterHandle || null,
+    tokens: [...mints].map(mint => ({ mint, metadata: metadata[mint] || null })),
+  };
+}
+
+// Only this process writes holders.json. Process changed wallet sets between full
+// scan requests and publish each account as soon as its own scan succeeds.
+async function refreshPriorityAccounts(priorityResults = new Map(), metadata) {
+  const accounts = readAccounts();
+  const ids = new Set([...accounts.keys(), ...knownAccounts.keys()]);
+  for (const id of ids) {
+    const account = accounts.get(id);
+    const signature = walletSignature(account);
+    if (signature === (knownAccounts.get(id) || '') || Date.now() < (retryAfter.get(id) || 0)) continue;
+    try {
+      const results = new Map();
+      for (const wallet of account?.wallets || []) {
+        results.set(wallet.walletAddress, await getTokenAccounts(wallet.walletAddress));
+      }
+      // A wallet might have been unlinked or relinked while RPC calls ran.
+      const latestAccount = readAccounts().get(id);
+      if (walletSignature(latestAccount) !== signature) continue;
+      const holder = latestAccount ? buildHolder(latestAccount, results, metadata ||= readMetadata()) : null;
+      const holders = readHolders().filter(entry => String(entry.discordId) !== id);
+      if (holder) holders.push(holder);
+      writeJsonAtomic(holdersFile, holders);
+      if (signature) knownAccounts.set(id, signature);
+      else knownAccounts.delete(id);
+      retryAfter.delete(id);
+      for (const [wallet, mints] of results) priorityResults.set(wallet, mints);
+      console.log(`✅ Priority holder check completed for Discord ID ${id}.`);
+    } catch (error) {
+      retryAfter.set(id, Date.now() + priorityRetryInterval);
+      console.error('❌ Priority holder check failed; retrying:', error.message);
+    }
   }
 }
 
+async function generateHoldersList() {
+  console.log(`🔄 Running generateHoldersList at ${new Date().toLocaleString()}`);
+  const metadata = readMetadata();
+  const accounts = readAccounts();
+  const wallets = new Set([...accounts.values()].flatMap(account => account.wallets.map(wallet => wallet.walletAddress)));
+  const walletTokens = new Map();
+  const priorityResults = new Map();
+  const checkPriority = () => refreshPriorityAccounts(priorityResults, metadata);
+  await checkPriority();
 
-// ----------------------
-// Run Immediately & Set Interval
-// ----------------------
-const intervalMs = process.env.GENERATE_HOLDERS_INTERVAL
-  ? parseInt(process.env.GENERATE_HOLDERS_INTERVAL)
-  : 900000; // Default: 15 minutes
+  if (supportsDas && wallets.size > batchCreditCost) {
+    console.log(`🔎 Scanning collection in batches for ${wallets.size} linked wallets.`);
+    for (const wallet of wallets) walletTokens.set(wallet, []);
+    const mints = [...solarianMints];
+    for (let index = 0; index < mints.length; index += batchSize) {
+      const assets = await getAssetBatch(mints.slice(index, index + batchSize));
+      for (const asset of assets) {
+        const owner = asset.ownership?.owner;
+        if (!asset.burnt && walletTokens.has(owner)) walletTokens.get(owner).push(asset.id);
+      }
+      await checkPriority();
+    }
+  } else {
+    console.log(`🔎 Scanning ${wallets.size} individual wallets.`);
+    for (const wallet of wallets) {
+      walletTokens.set(wallet, await getTokenAccounts(wallet));
+      await checkPriority();
+    }
+  }
 
-generateHoldersList();
-setInterval(generateHoldersList, intervalMs);
-console.log(`⏳ generateHolders.js will run every ${intervalMs / 60000} minute(s).`);
+  for (const [wallet, mints] of priorityResults) walletTokens.set(wallet, mints);
+  const latestAccounts = readAccounts();
+  const previous = new Map(readHolders().map(holder => [String(holder.discordId), holder]));
+  const holders = [];
+  const completedAccounts = [];
+  for (const [id, account] of latestAccounts) {
+    // Preserve an existing holder if a newly changed wallet has not been checked yet.
+    if (!account.wallets.every(wallet => walletTokens.has(wallet.walletAddress))) {
+      if (previous.has(id)) holders.push(previous.get(id));
+      continue;
+    }
+    const holder = buildHolder(account, walletTokens, metadata);
+    if (holder) holders.push(holder);
+    completedAccounts.push([id, walletSignature(account)]);
+  }
+
+  writeJsonAtomic(holdersFile, holders);
+  for (const [id, signature] of completedAccounts) {
+    knownAccounts.set(id, signature);
+    retryAfter.delete(id);
+  }
+  console.log(`🎉 Holders list updated at ${new Date().toLocaleString()}`);
+  console.log(`📝 File written to: ${holdersFile}`);
+}
+
+// On restart, prioritize accounts verified since the last published snapshot.
+const lastPublished = fs.existsSync(holdersFile) ? fs.statSync(holdersFile).mtimeMs : 0;
+for (const [id, account] of readAccounts()) {
+  if (!lastPublished || account.wallets.every(wallet => Number(wallet.verifiedAt) <= lastPublished)) {
+    knownAccounts.set(id, walletSignature(account));
+  }
+}
+
+const intervalMs = Number.parseInt(process.env.GENERATE_HOLDERS_INTERVAL, 10) || 900000;
+let running = false;
+let nextFullScan = 0;
+async function runHolderChecks() {
+  if (running) return;
+  running = true;
+  try {
+    if (Date.now() >= nextFullScan) {
+      nextFullScan = Date.now() + intervalMs;
+      await generateHoldersList();
+    } else {
+      await refreshPriorityAccounts();
+    }
+  } catch (error) {
+    console.error('❌ Holder generation failed; keeping the previous holders list:', error.message);
+  } finally {
+    running = false;
+  }
+}
+
+runHolderChecks();
+setInterval(runHolderChecks, priorityInterval);
+console.log(`⏳ Full holder scans run every ${intervalMs / 60000} minute(s), with priority checks every ${priorityInterval / 1000} seconds.`);
