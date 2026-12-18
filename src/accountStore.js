@@ -52,7 +52,9 @@ function normalizeVerifiedEntry(entry = {}) {
   if (!discordId || !walletAddress) return null;
 
   const verifiedAt = Number(entry.verifiedAt) || 0;
-  const updatedAt = Number(entry.updatedAt) || verifiedAt || Date.now();
+  // Preserve unknown legacy timestamps across reads instead of manufacturing
+  // a new update on every holder or role check.
+  const updatedAt = Number(entry.updatedAt) || verifiedAt || Number(entry.linkedAt) || 0;
   const linkedAt = Number(entry.linkedAt) || verifiedAt || updatedAt;
   const unlinkedAt = Number(entry.unlinkedAt) || null;
 

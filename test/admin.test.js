@@ -1,0 +1,194 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
+const { Keypair } = require('@solana/web3.js');
+const { hasGuildAdminPermission, createAdminAccess } = require('../src/adminAccess');
+const { parseSalePrice, identifyTransfer, assessRoyalty, extractTensorSale } = require('../src/royalties');
+const { solariansMintList } = require('../src/data/solarians-mintlist.json');
+const mint = solariansMintList[0];
+const wallet = () => Keypair.generate().publicKey.toBase58();
+const seller = wallet(), buyer = wallet(), creator = wallet();
+const transfer = { mint, from: seller, to: buyer };
+const signature = '1'.repeat(64);
+const adminId = '123456789012345678';
+const memberId = '234567890123456789';
+
+function sale({ direct = 50000000, net = direct, price = 1000000000, recipient = creator } = {}) {
+  const balance = owner => ({ mint, owner, uiTokenAmount: { amount: '1', decimals: 0 } });
+  return {
+    blockTime: 1750000000,
+    transaction: { message: { accountKeys: [buyer, seller, recipient].map(pubkey => ({ pubkey })), instructions: [] } },
+    meta: { err: null, preTokenBalances: [balance(seller)], postTokenBalances: [balance(buyer)],
+      preBalances: [price, 0, 100000000], postBalances: [0, price - net, 100000000 + net],
+      innerInstructions: [{ instructions: direct ? [{ program: 'system', parsed: { type: 'transfer', info: { source: buyer, destination: recipient, lamports: direct } } }] : [] }],
+    },
+  };
+}
+const asset = { id: mint, royalty: { royalty_model: 'creators', basis_points: 500 }, mutable: true, creators: [{ address: creator, share: 100 }] };
+
+test('admin permissions include guild owner and Administrator roles; explicit allowlist restricts access', async () => {
+  const guild = { id: 'guild', owner_id: adminId, roles: [{ id: 'guild', permissions: '0' }, { id: 'admin', permissions: '8' }, { id: 'ordinary', permissions: '1024' }] };
+  assert.equal(hasGuildAdminPermission(guild, { roles: [] }, adminId), true);
+  assert.equal(hasGuildAdminPermission(guild, { roles: ['admin'] }, memberId), true);
+  assert.equal(hasGuildAdminPermission(guild, { roles: ['ordinary'] }, memberId), false);
+  assert.equal(hasGuildAdminPermission(guild, null, memberId), false);
+  const permitted = createAdminAccess({ allowedIds: ` ${adminId} ` });
+  assert.equal(await permitted(adminId), true);
+  assert.equal(await permitted(memberId), false);
+  assert.equal(await permitted('invalid'), false);
+});
+
+test('royalty auditor distinguishes full, partial, absent, and program-credited SOL payouts', () => {
+  const price = parseSalePrice('1.000000000');
+  assert.equal(price, 1000000000n);
+  assert.equal(parseSalePrice('0.000000001'), 1n);
+  assert.equal(parseSalePrice(''), null);
+  for (const value of ['0', '-1', '1.0000000001', '1e2']) assert.throws(() => parseSalePrice(value));
+  assert.deepEqual(identifyTransfer(sale().meta), transfer);
+  assert.equal(assessRoyalty(sale(), asset, transfer, price).status, 'meets_target');
+  assert.equal(assessRoyalty(sale({ direct: 25000000 }), asset, transfer, price).status, 'below_target');
+  assert.equal(assessRoyalty(sale({ direct: 0 }), asset, transfer, price).status, 'no_payout_observed');
+  const programCredit = assessRoyalty(sale({ direct: 0, net: 50000000 }), asset, transfer, price);
+  assert.equal(programCredit.status, 'net_credit_meets_target');
+  assert.equal(programCredit.netCreditLamports, '50000000');
+  assert.equal(programCredit.observedLamports, '0');
+  assert.equal(assessRoyalty(sale({ direct: 50000000, net: 0 }), asset, transfer, price).status, 'unverifiable');
+  assert.equal(assessRoyalty(sale(), asset, transfer, null).status, 'observed');
+  assert.equal(assessRoyalty(sale(), { ...asset, creators: [{ address: seller, share: 100 }] }, transfer, price).status, 'unverifiable');
+  assert.equal(assessRoyalty(sale(), { ...asset, royalty: { ...asset.royalty, basis_points: 0 } }, transfer, price).status, 'no_royalty_configured');
+  const bundle = sale();
+  bundle.meta.preTokenBalances.push({ ...bundle.meta.preTokenBalances[0], mint: solariansMintList[1] });
+  bundle.meta.postTokenBalances.push({ ...bundle.meta.postTokenBalances[0], mint: solariansMintList[1] });
+  assert.equal(identifyTransfer(bundle.meta), null);
+  const self = sale();
+  self.meta.postTokenBalances[0].owner = seller;
+  assert.equal(identifyTransfer(self.meta), null);
+  const split = sale({ direct: 30000000 });
+  const second = wallet();
+  split.transaction.message.accountKeys.push({ pubkey: second });
+  split.meta.preBalances.push(0);
+  split.meta.postBalances.push(20000000);
+  split.meta.innerInstructions[0].instructions.push({ program: 'system', parsed: { type: 'transfer', info: { source: buyer, destination: second, lamports: 20000000 } } });
+  const splitResult = assessRoyalty(split, { ...asset, creators: [{ address: creator, share: 60 }, { address: second, share: 40 }] }, transfer, price);
+  assert.equal(splitResult.status, 'meets_target');
+  assert.equal(splitResult.expectedLamports, '50000000');
+});
+
+test('Tensor sale events establish actual native SOL price and creator fee without manual input', () => {
+  const event = { asset_id: mint, taker: seller, amount: '968435000', creator_fee: '48421750', currency: null };
+  const instruction = { programId: 'TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp', instructionName: 'tcomp_noop', decoded: { args: { event: { Taker: [event] } } } };
+  const parsed = { signature, parserStatus: 'OK', parsed: { transactionStatus: 'OK', instructions: [instruction] } };
+  const marketplaceSale = extractTensorSale(parsed, signature, transfer);
+  assert.deepEqual(marketplaceSale, { price: 968435000n, fee: 48421750n });
+  const result = assessRoyalty(sale({ direct: 0, net: 48421750 }), asset, transfer, null, marketplaceSale);
+  assert.equal(result.status, 'meets_target');
+  assert.equal(result.salePriceLamports, '968435000');
+  assert.equal(result.marketplaceFeeLamports, result.expectedLamports);
+  assert.equal(result.netCreditLamports, result.expectedLamports);
+  assert.equal(result.priceSource, 'tensor');
+  assert.equal(assessRoyalty(sale({ direct: 0, net: 0 }), asset, transfer, null, { ...marketplaceSale, fee: 0n }).status, 'no_payout_observed');
+  assert.equal(assessRoyalty(sale({ direct: 0, net: 20000000 }), asset, transfer, null, { ...marketplaceSale, fee: 20000000n }).status, 'below_target');
+  assert.equal(assessRoyalty(sale({ direct: 0, net: 0 }), asset, transfer, null, marketplaceSale).status, 'unverifiable');
+  assert.equal(extractTensorSale(parsed, 'different-signature', transfer), null);
+  event.currency = wallet();
+  assert.equal(extractTensorSale(parsed, signature, transfer), null);
+  event.currency = null;
+  parsed.parsed.instructions.push(instruction);
+  assert.equal(extractTensorSale(parsed, signature, transfer), null);
+});
+
+test('admin routes require authorization and support Discord login, overview, and a read-only royalty check', { timeout: 20000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-admin-test-'));
+  let calls = 0;
+  const rpc = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = JSON.parse(Buffer.concat(chunks));
+    calls++;
+    const result = request.method === 'getTransaction' ? sale() : request.method === 'getAsset' ? asset : null;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
+  });
+  rpc.listen(0, '127.0.0.1');
+  await once(rpc, 'listening');
+  const port = 20000 + crypto.randomInt(20000);
+  const base = `http://127.0.0.1:${port}`;
+  const secret = 'test-account-secret';
+  const now = Date.now();
+  const write = (name, data) => fs.writeFileSync(path.join(dir, name), JSON.stringify(data));
+  write('verified.json', [{ discordId: adminId, walletAddress: buyer, verifiedAt: now, linked: true }]);
+  write('holders.json', [{ discordId: adminId, tokens: [{ mint, metadata: null }] }]);
+  write('tokens.json', [{ discordId: memberId, walletAddress: seller, expiresAt: now + 100000, createdAt: now }]);
+  write('holder-status.json', { updatedAt: now, subscriptions: { healthy: true }, lastFullScan: now });
+  const preload = path.join(dir, 'mock-discord.cjs');
+  fs.writeFileSync(preload, `const original=global.fetch; global.fetch=(url,opts)=>{if(String(url)==='https://discord.com/api/oauth2/token')return Promise.resolve(Response.json({access_token:'mock'}));if(String(url)==='https://discord.com/api/users/@me')return Promise.resolve(Response.json({id:'${adminId}'}));return original(url,opts)};`);
+  const child = spawn(process.execPath, ['--require', preload, 'src/server.js'], {
+    cwd: path.resolve(__dirname, '..'), env: { ...process.env, PORT: String(port), BASE_URL: base, TOKEN: 'test-bot-token',
+      DISCORD_ACCOUNT_TOKEN_SECRET: secret, DISCORD_CLIENT_ID: adminId, DISCORD_CLIENT_SECRET: 'test-client-secret',
+      ADMIN_DISCORD_IDS: adminId, ROBO_CHECK_DATA_DIR: dir, SOLANA_RPC_URL: `http://127.0.0.1:${rpc.address().port}` },
+    stdio: 'ignore',
+  });
+  const tokenFor = id => {
+    const payload = Buffer.from(JSON.stringify({ discordId: id, exp: Date.now() + 60000 })).toString('base64url');
+    return `${payload}.${crypto.createHmac('sha256', secret).update(payload).digest('base64url')}`;
+  };
+  const overview = options => fetch(`${base}/api/admin/overview`, options);
+  const audit = (headers, body = { signature, salePrice: '1' }) => fetch(`${base}/api/admin/royalty-check`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  try {
+    let ready = false;
+    for (let i = 0; i < 50; i++) {
+      try { ready = (await fetch(`${base}/admin`)).ok; } catch {}
+      if (ready) break;
+      await delay(100);
+    }
+    assert.ok(ready);
+    assert.match(await (await fetch(`${base}/admin`)).text(), /Royalty audit/);
+    assert.equal((await overview()).status, 401);
+    assert.equal((await overview({ headers: { Authorization: `Bearer ${tokenFor(memberId)}` } })).status, 403);
+    assert.equal((await audit({})).status, 401);
+    assert.equal((await audit({ Authorization: `Bearer ${tokenFor(memberId)}` })).status, 403);
+    assert.equal(calls, 0);
+    const login = await fetch(`${base}/auth/discord?admin=1`, { redirect: 'manual' });
+    const state = new URL(login.headers.get('location')).searchParams.get('state');
+    assert.match(state, /^admin\./);
+    const stateCookie = login.headers.get('set-cookie').split(';')[0];
+    const callback = await fetch(`${base}/auth/discord/callback?code=mock&state=${encodeURIComponent(state)}`, { headers: { Cookie: stateCookie }, redirect: 'manual' });
+    assert.equal(callback.headers.get('location'), '/admin');
+    const adminCookie = callback.headers.getSetCookie().find(cookie => cookie.startsWith('roboCheckAdminSession='));
+    assert.match(adminCookie, /HttpOnly/);
+    assert.match(adminCookie, /Path=\/api\/admin/);
+    const headers = { Cookie: adminCookie.split(';')[0] };
+    const response = await overview({ headers });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.deepEqual(data.counts, { accounts: 1, wallets: 1, holders: 1, solarians: 1, collection: 9900, pending: 1 });
+    assert.equal(data.monitoring.subscriptions.healthy, true);
+    assert.equal(data.users[0].wallets[0].walletAddress, buyer);
+    assert.equal((await audit(headers, { signature: 'invalid' })).status, 400);
+    assert.equal((await audit(headers, { signature, salePrice: '-1' })).status, 400);
+    assert.equal(calls, 0);
+    const checked = await audit(headers);
+    assert.equal(checked.status, 200);
+    assert.equal((await checked.json()).status, 'meets_target');
+    assert.equal(calls, 2);
+    const logout = await fetch(`${base}/api/admin/logout`, { method: 'POST', headers });
+    assert.equal(logout.status, 204);
+    assert.match(logout.headers.get('set-cookie'), /Expires=Thu, 01 Jan 1970/);
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill('SIGTERM');
+    await exited;
+    rpc.closeAllConnections();
+    await new Promise(resolve => rpc.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

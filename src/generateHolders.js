@@ -4,6 +4,7 @@ const path = require('path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { writeJsonAtomic } = require('./atomicJson');
 const { Connection, clusterApiUrl, PublicKey } = require('@solana/web3.js');
+const { HolderSubscriptions, TOKEN_PROGRAM } = require('./holderSubscriptions');
 const {
   dataDir,
   holdersFile,
@@ -18,7 +19,10 @@ if (!solarianMints.size) throw new Error('Solarians mint list is empty.');
 console.log(`✅ Loaded ${solarianMints.size} solarian mint(s)`);
 
 const rpcUrl = process.env.SOLANA_RPC_URL || clusterApiUrl('mainnet-beta');
-const connection = new Connection(rpcUrl, 'confirmed');
+const connection = new Connection(rpcUrl, {
+  commitment: 'confirmed',
+  fetchMiddleware: (url, options, next) => next(url, { ...options, signal: AbortSignal.timeout(25000) }),
+});
 const rpcHostname = new URL(rpcUrl).hostname;
 const supportsDas = ['mainnet.helius-rpc.com', 'devnet.helius-rpc.com', 'rpc.helius.xyz'].includes(rpcHostname);
 const batchSize = 1000;
@@ -32,13 +36,31 @@ const priorityInterval = 2000;
 const priorityRetryInterval = 30000;
 const knownAccounts = new Map();
 const retryAfter = new Map();
+const pendingChecks = new Map();
+const cachedWalletTokens = new Map();
+const eventDelayMs = 5000;
+let fullScanRequested = true;
+let lastPriorityCheck = 0;
+let lastScanMethod = null;
+let lastScanFailed = false;
+let lastStatusWrite = 0;
+let phase = 'starting';
+const monitor = new HolderSubscriptions(rpcUrl, solarianMints, wallet => {
+  // Keep the first event's deadline so an active wallet cannot postpone its
+  // check indefinitely. A notification during a read queues another check.
+  if (!pendingChecks.has(wallet)) pendingChecks.set(wallet, Date.now() + eventDelayMs);
+}, () => { fullScanRequested = true; });
 
 function readAccounts() {
   return buildVerifiedAccountIndex(readVerifiedEntries());
 }
 
 function walletSignature(account) {
-  return account?.wallets.map(wallet => `${wallet.walletAddress}:${wallet.verifiedAt}`).sort().join(',') || '';
+  if (!account) return '';
+  // Old verification records may have timestamps synthesized at read time.
+  // Compare stable identity and link fields so those records remain checkable.
+  const wallets = account.wallets.map(wallet => [wallet.walletAddress, wallet.verifiedAt, wallet.isPrimary]).sort();
+  return JSON.stringify([account.twitterHandle, account.primaryWalletAddress, wallets]);
 }
 
 function readMetadata() {
@@ -51,13 +73,16 @@ async function getTokenAccounts(wallet, retries = 3) {
     await delay(rpcDelayMs);
     const tokenAccounts = await connection.getParsedTokenAccountsByOwner(
       pubkey,
-      { programId: new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') },
+      { programId: TOKEN_PROGRAM },
       'confirmed'
     );
-    return tokenAccounts.value
-      .filter(acc => acc.account.data.parsed.info.tokenAmount.uiAmount > 0)
-      .map(acc => acc.account.data.parsed.info.mint)
-      .filter(mint => solarianMints.has(mint));
+    const accounts = tokenAccounts.value
+      .filter(acc => acc.account.data.parsed.info.tokenAmount.uiAmount > 0 &&
+        solarianMints.has(acc.account.data.parsed.info.mint))
+      .map(acc => ({ address: acc.pubkey.toBase58(), mint: acc.account.data.parsed.info.mint }));
+    const mints = [...new Set(accounts.map(account => account.mint))];
+    monitor.setTokenAccounts(wallet, mints, accounts);
+    return mints;
   } catch (err) {
     console.error(`❌ Error fetching tokens for wallet ${wallet}: ${err.message}`);
     if (retries > 0) return getTokenAccounts(wallet, retries - 1);
@@ -95,54 +120,85 @@ function buildHolder(account, walletTokens, metadata) {
     wallets: account.wallets,
     discordId: account.discordId,
     twitterHandle: account.twitterHandle || null,
-    tokens: [...mints].map(mint => ({ mint, metadata: metadata[mint] || null })),
+    tokens: [...mints].sort().map(mint => ({ mint, metadata: metadata[mint] || null })),
   };
 }
 
-// Only this process writes holders.json. Process changed wallet sets between full
-// scan requests and publish each account as soon as its own scan succeeds.
+function publishHolders(holders, previous = readHolders()) {
+  holders.sort((left, right) => String(left.discordId).localeCompare(String(right.discordId)));
+  if (JSON.stringify(holders) !== JSON.stringify(previous)) writeJsonAtomic(holdersFile, holders);
+}
+
+function syncWallets(accounts) {
+  const wallets = new Set([...accounts.values()].flatMap(account => account.wallets.map(wallet => wallet.walletAddress)));
+  for (const wallet of pendingChecks.keys()) if (!wallets.has(wallet)) pendingChecks.delete(wallet);
+  for (const wallet of cachedWalletTokens.keys()) if (!wallets.has(wallet)) cachedWalletTokens.delete(wallet);
+  monitor.setWallets(wallets);
+  return wallets;
+}
+
+// Only this process writes holders.json. Prioritize new links and wallet events,
+// even while a full scan is running. Publish only complete account results.
 async function refreshPriorityAccounts(priorityResults = new Map(), metadata) {
   const accounts = readAccounts();
+  syncWallets(accounts);
   const ids = new Set([...accounts.keys(), ...knownAccounts.keys()]);
   for (const id of ids) {
     const account = accounts.get(id);
     const signature = walletSignature(account);
-    if (signature === (knownAccounts.get(id) || '') || Date.now() < (retryAfter.get(id) || 0)) continue;
+    const changed = signature !== (knownAccounts.get(id) || '');
+    const wallets = account?.wallets.map(wallet => wallet.walletAddress) || [];
+    const dirty = wallets.filter(wallet => pendingChecks.has(wallet) && pendingChecks.get(wallet) <= Date.now());
+    if ((!changed && !dirty.length) || Date.now() < (retryAfter.get(id) || 0)) continue;
+    const toCheck = changed ? wallets : wallets.filter(wallet => dirty.includes(wallet) || !cachedWalletTokens.has(wallet));
     try {
       const results = new Map();
-      for (const wallet of account?.wallets || []) {
-        results.set(wallet.walletAddress, await getTokenAccounts(wallet.walletAddress));
+      for (const wallet of toCheck) {
+        pendingChecks.delete(wallet);
+        results.set(wallet, await getTokenAccounts(wallet));
       }
       // A wallet might have been unlinked or relinked while RPC calls ran.
       const latestAccount = readAccounts().get(id);
       if (walletSignature(latestAccount) !== signature) continue;
-      const holder = latestAccount ? buildHolder(latestAccount, results, metadata ||= readMetadata()) : null;
-      const holders = readHolders().filter(entry => String(entry.discordId) !== id);
+      const allResults = new Map(wallets.map(wallet => [wallet, results.get(wallet) || cachedWalletTokens.get(wallet)]));
+      const holder = latestAccount ? buildHolder(latestAccount, allResults, metadata ||= readMetadata()) : null;
+      const previous = readHolders();
+      const holders = previous.filter(entry => String(entry.discordId) !== id);
       if (holder) holders.push(holder);
-      writeJsonAtomic(holdersFile, holders);
+      publishHolders(holders, previous);
       if (signature) knownAccounts.set(id, signature);
       else knownAccounts.delete(id);
       retryAfter.delete(id);
-      for (const [wallet, mints] of results) priorityResults.set(wallet, mints);
+      for (const [wallet, mints] of results) {
+        cachedWalletTokens.set(wallet, mints);
+        priorityResults.set(wallet, mints);
+      }
+      lastPriorityCheck = Date.now();
       console.log(`✅ Priority holder check completed for Discord ID ${id}.`);
     } catch (error) {
       retryAfter.set(id, Date.now() + priorityRetryInterval);
+      for (const wallet of toCheck) {
+        if (!pendingChecks.has(wallet)) pendingChecks.set(wallet, Date.now());
+      }
       console.error('❌ Priority holder check failed; retrying:', error.message);
     }
   }
+  monitor.sync();
+  if (phase === 'full_scan') publishMonitorStatus();
 }
 
 async function generateHoldersList() {
   console.log(`🔄 Running generateHoldersList at ${new Date().toLocaleString()}`);
   const metadata = readMetadata();
   const accounts = readAccounts();
-  const wallets = new Set([...accounts.values()].flatMap(account => account.wallets.map(wallet => wallet.walletAddress)));
+  const wallets = syncWallets(accounts);
   const walletTokens = new Map();
   const priorityResults = new Map();
   const checkPriority = () => refreshPriorityAccounts(priorityResults, metadata);
   await checkPriority();
 
-  if (supportsDas && wallets.size > batchCreditCost) {
+  const scanCollection = supportsDas && wallets.size > batchCreditCost;
+  if (scanCollection) {
     console.log(`🔎 Scanning collection in batches for ${wallets.size} linked wallets.`);
     for (const wallet of wallets) walletTokens.set(wallet, []);
     const mints = [...solarianMints];
@@ -158,33 +214,44 @@ async function generateHoldersList() {
     console.log(`🔎 Scanning ${wallets.size} individual wallets.`);
     for (const wallet of wallets) {
       walletTokens.set(wallet, await getTokenAccounts(wallet));
+      priorityResults.delete(wallet);
       await checkPriority();
     }
   }
 
   for (const [wallet, mints] of priorityResults) walletTokens.set(wallet, mints);
   const latestAccounts = readAccounts();
-  const previous = new Map(readHolders().map(holder => [String(holder.discordId), holder]));
+  const previousHolders = readHolders();
+  const previous = new Map(previousHolders.map(holder => [String(holder.discordId), holder]));
   const holders = [];
   const completedAccounts = [];
   for (const [id, account] of latestAccounts) {
     // Preserve an existing holder if a newly changed wallet has not been checked yet.
-    if (!account.wallets.every(wallet => walletTokens.has(wallet.walletAddress))) {
+    const signature = walletSignature(account);
+    if (!account.wallets.every(wallet => walletTokens.has(wallet.walletAddress)) ||
+        (signature !== walletSignature(accounts.get(id)) && signature !== knownAccounts.get(id))) {
       if (previous.has(id)) holders.push(previous.get(id));
       continue;
     }
     const holder = buildHolder(account, walletTokens, metadata);
     if (holder) holders.push(holder);
-    completedAccounts.push([id, walletSignature(account)]);
+    completedAccounts.push([id, signature]);
   }
 
-  writeJsonAtomic(holdersFile, holders);
+  publishHolders(holders, previousHolders);
+  const latestWallets = syncWallets(latestAccounts);
+  for (const [wallet, mints] of walletTokens) {
+    if (!latestWallets.has(wallet)) continue;
+    cachedWalletTokens.set(wallet, mints);
+    if (scanCollection && !priorityResults.has(wallet)) monitor.setTokenAccounts(wallet, mints);
+  }
+  monitor.sync();
   for (const [id, signature] of completedAccounts) {
     knownAccounts.set(id, signature);
     retryAfter.delete(id);
   }
-  console.log(`🎉 Holders list updated at ${new Date().toLocaleString()}`);
-  console.log(`📝 File written to: ${holdersFile}`);
+  lastScanMethod = scanCollection ? 'collection' : 'wallets';
+  console.log(`🎉 Holders list checked at ${new Date().toLocaleString()}`);
 }
 
 // On restart, prioritize accounts verified since the last published snapshot.
@@ -195,26 +262,62 @@ for (const [id, account] of readAccounts()) {
   }
 }
 
-const intervalMs = Number.parseInt(process.env.GENERATE_HOLDERS_INTERVAL, 10) || 900000;
+const configuredInterval = Number.parseInt(process.env.GENERATE_HOLDERS_INTERVAL, 10);
+const intervalMs = configuredInterval > 0 ? configuredInterval : 3600000;
+const fallbackIntervalMs = Math.min(intervalMs, 900000);
 let running = false;
-let nextFullScan = 0;
+let lastFullScan = 0;
+let fullScanRetryAfter = 0;
+
+function publishMonitorStatus(force = false) {
+  const now = Date.now();
+  if (!force && now - lastStatusWrite < 10000) return;
+  try {
+    writeJsonAtomic(path.join(dataDir, 'holder-status.json'), {
+      updatedAt: now, phase, lastFullScan: lastFullScan || null, lastPriorityCheck: lastPriorityCheck || null,
+      lastScanMethod, lastScanFailed, pendingWalletChecks: pendingChecks.size, retryingAccounts: retryAfter.size,
+      scanIntervalMs: intervalMs, fallbackIntervalMs, subscriptions: monitor.status(),
+    });
+    lastStatusWrite = now;
+  } catch (error) {
+    console.error('❌ Unable to publish holder monitoring status:', error.message);
+  }
+}
+
 async function runHolderChecks() {
   if (running) return;
   running = true;
   try {
-    if (Date.now() >= nextFullScan) {
-      nextFullScan = Date.now() + intervalMs;
-      await generateHoldersList();
+    const now = Date.now();
+    const scanInterval = monitor.healthy ? intervalMs : fallbackIntervalMs;
+    if (now >= fullScanRetryAfter && (fullScanRequested || now - lastFullScan >= scanInterval)) {
+      fullScanRequested = false;
+      phase = 'full_scan';
+      publishMonitorStatus(true);
+      try {
+        await generateHoldersList();
+        lastFullScan = Date.now();
+        lastScanFailed = false;
+      } catch (error) {
+        fullScanRequested = true;
+        fullScanRetryAfter = Date.now() + priorityRetryInterval;
+        lastScanFailed = true;
+        throw error;
+      }
     } else {
+      phase = 'priority';
       await refreshPriorityAccounts();
     }
   } catch (error) {
     console.error('❌ Holder generation failed; keeping the previous holders list:', error.message);
   } finally {
     running = false;
+    const fullScanFinished = phase === 'full_scan';
+    phase = 'idle';
+    publishMonitorStatus(fullScanFinished);
   }
 }
 
 runHolderChecks();
 setInterval(runHolderChecks, priorityInterval);
-console.log(`⏳ Full holder scans run every ${intervalMs / 60000} minute(s), with priority checks every ${priorityInterval / 1000} seconds.`);
+console.log(`⏳ Live holder monitoring enabled. Full scans every ${intervalMs / 60000} minute(s), or every ${fallbackIntervalMs / 60000} minute(s) while subscriptions are unavailable.`);

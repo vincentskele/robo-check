@@ -2,6 +2,7 @@
 .env
 node_modules/
 src/data/holders.json
+src/data/holder-status.json
 src/data/verified.json
 src/data/tokens.json
 src/data/metadata.json

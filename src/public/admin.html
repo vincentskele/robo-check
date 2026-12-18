@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Robo-Check | Administration</title>
+  <link rel="stylesheet" href="/admin.css">
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/admin"><img src="/logo.gif" alt=""><span>ROBO-CHECK <small>Administration</small></span></a>
+    <nav><a href="/holders">Holders</a><a href="/">Verification</a><button id="logout" class="secondary" hidden>Sign out</button></nav>
+  </header>
+  <main>
+    <section class="login panel" id="login">
+      <h1>Administration</h1>
+      <p id="loginStatus" role="status">Checking administrator access…</p>
+      <a class="button" href="/auth/discord?admin=1">Sign in with Discord</a>
+    </section>
+    <div id="dashboard" hidden>
+      <section class="heading">
+        <div><h1>Overview</h1><p id="updated" class="muted" role="status">Loading dashboard…</p></div>
+        <button id="refresh" class="secondary">Refresh</button>
+      </section>
+      <div class="stats" aria-label="Verification overview">
+        <article><p>Verified accounts</p><strong id="accounts">—</strong></article>
+        <article><p>Linked wallets</p><strong id="wallets">—</strong></article>
+        <article><p>Holder accounts</p><strong id="holders">—</strong></article>
+        <article><p>Linked Solarians</p><strong id="solarians">—</strong><small id="collection"></small></article>
+        <article><p>Pending verifications</p><strong id="pending">—</strong></article>
+      </div>
+      <div class="panels">
+        <section class="panel" aria-labelledby="monitorHeading">
+          <div class="section-title"><h2 id="monitorHeading">Holder monitoring</h2><span class="badge" id="monitorBadge">Unknown</span></div>
+          <p class="muted" id="monitorMessage" role="status"></p>
+          <dl class="metrics" id="monitorMetrics"></dl>
+        </section>
+        <section class="panel" aria-labelledby="royaltyHeading">
+          <div class="section-title"><h2 id="royaltyHeading">Royalty audit</h2></div>
+          <p class="muted">Check native SOL payments against the Solarian’s current on-chain royalty settings.</p>
+          <form id="royaltyForm">
+            <label for="signature">Transaction signature</label>
+            <input id="signature" name="signature" required placeholder="Paste a Solana transaction signature" autocomplete="off" spellcheck="false">
+            <label for="salePrice">Confirmed sale price in SOL <span class="muted">(optional)</span></label>
+            <input id="salePrice" name="salePrice" inputmode="decimal" placeholder="e.g. 2.5" autocomplete="off">
+            <button type="submit" id="checkRoyalty">Check royalty</button>
+          </form>
+          <p class="fineprint">Recognized Tensor sales use the decoded sale price automatically. For other sales, enter the marketplace’s price. Bundles, SPL-token payments, and historical royalty settings may require manual review.</p>
+          <div id="royaltyResult" aria-live="polite"></div>
+        </section>
+      </div>
+      <section class="panel table-panel">
+        <div class="section-title"><h2>Verified accounts</h2><input id="search" type="search" placeholder="Search Discord ID, handle, wallet" aria-label="Search verified accounts"></div>
+        <div class="table-scroll"><table><thead><tr><th>Discord ID / handle</th><th>Linked wallets</th><th>Solarians</th><th>Latest verification</th></tr></thead><tbody id="userRows"></tbody></table></div>
+        <div class="pagination"><span id="pageInfo" class="muted"></span><div><button id="prev" class="secondary">Previous</button><button id="next" class="secondary">Next</button></div></div>
+      </section>
+      <section class="panel table-panel">
+        <div class="section-title"><h2>Pending verifications</h2><span class="muted" id="pendingCount"></span></div>
+        <div class="table-scroll"><table><thead><tr><th>Discord ID</th><th>Wallet</th><th>Expires</th></tr></thead><tbody id="pendingRows"></tbody></table></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

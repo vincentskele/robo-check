@@ -5,6 +5,9 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { PublicKey } = require('@solana/web3.js');
+const { createAdminAccess } = require('./adminAccess');
+const { checkRoyalty, parseSalePrice } = require('./royalties');
+const { solariansMintList } = require('./data/solarians-mintlist.json');
 const { writeJsonAtomic, withFileLock } = require('./atomicJson');
 const {
     dataDir,
@@ -41,6 +44,37 @@ const ACCOUNT_TOKEN_SECRET =
 if (!ACCOUNT_TOKEN_SECRET) throw new Error('An account token secret or Discord bot token is required.');
 const ACCOUNT_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const BOT_REQUEST_WINDOW_MS = 60 * 1000;
+const ADMIN_COOKIE = 'roboCheckAdminSession';
+const isAdmin = createAdminAccess({
+    guildId: process.env.GUILD_ID, botToken: DISCORD_BOT_TOKEN, allowedIds: process.env.ADMIN_DISCORD_IDS,
+});
+
+function readCookie(req, name) {
+    return String(req.headers.cookie || '').split(';').map(part => part.trim())
+        .find(part => part.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+
+function adminCookieOptions() {
+    return { httpOnly: true, sameSite: 'lax', secure: getServerOrigin().startsWith('https://'), path: '/api/admin' };
+}
+
+async function requireAdmin(req, res, next) {
+    let payload;
+    try {
+        const authorization = String(req.headers.authorization || '');
+        const token = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : readCookie(req, ADMIN_COOKIE);
+        payload = verifyDiscordAccountToken(token);
+    } catch {
+        return res.status(401).json({ error: 'Discord login required.' });
+    }
+    try {
+        if (!await isAdmin(normalizeDiscordId(payload.discordId))) return res.status(403).json({ error: 'Administrator access required.' });
+        req.accountAuth = payload;
+        next();
+    } catch {
+        return res.status(503).json({ error: 'Administrator permissions could not be verified.' });
+    }
+}
 
 function getServerOrigin() {
     const raw = process.env.BASE_URL || `http://localhost:${PORT}`;
@@ -167,13 +201,17 @@ app.get('/holders', (req, res) => {
     res.sendFile(path.join(publicPath, 'holders.html'));
 });
 
+app.get('/admin', (req, res) => {
+    res.sendFile(path.join(publicPath, 'admin.html'));
+});
+
 app.get('/auth/discord', (req, res) => {
     if (!DISCORD_CLIENT_ID) {
         return res.status(500).send("Discord client ID is not configured.");
     }
 
     const redirectUri = getDiscordRedirectUri();
-    const state = crypto.randomBytes(24).toString('base64url');
+    const state = `${req.query.admin === '1' ? 'admin.' : ''}${crypto.randomBytes(24).toString('base64url')}`;
     res.cookie('roboCheckOAuthState', state, {
         httpOnly: true,
         sameSite: 'lax',
@@ -195,9 +233,7 @@ app.get('/auth/discord', (req, res) => {
 app.get('/auth/discord/callback', async (req, res) => {
     const { code, state } = req.query;
 
-    const cookieState = String(req.headers.cookie || '').split(';')
-        .map((part) => part.trim())
-        .find((part) => part.startsWith('roboCheckOAuthState='))?.slice('roboCheckOAuthState='.length);
+    const cookieState = readCookie(req, 'roboCheckOAuthState');
     res.clearCookie('roboCheckOAuthState');
     if (!state || !cookieState || String(state) !== cookieState) {
         return res.status(400).send('Discord login session expired. Please try again.');
@@ -244,6 +280,10 @@ app.get('/auth/discord/callback', async (req, res) => {
 
         const discordUser = await userResponse.json();
         const discordId = discordUser.id;
+        if (String(state).startsWith('admin.')) {
+            res.cookie(ADMIN_COOKIE, issueDiscordAccountToken(discordId), { ...adminCookieOptions(), maxAge: ACCOUNT_TOKEN_TTL_MS });
+            return res.redirect('/admin');
+        }
 
         const redirect = new URL("/", getServerOrigin());
         redirect.searchParams.set("discordId", discordId);
@@ -311,6 +351,60 @@ const readTokens = () => {
     }
 };
 
+
+// Admin data is protected independently of the public holders page.
+app.get('/api/admin/overview', requireAdmin, (req, res) => {
+    try {
+        const accounts = buildVerifiedAccountIndex(readVerifiedEntries());
+        const holders = readHolders();
+        const holderById = new Map(holders.map(holder => [normalizeDiscordId(holder.discordId), holder]));
+        const users = [...accounts.values()].map(account => ({
+            discordId: account.discordId,
+            twitterHandle: account.twitterHandle,
+            wallets: account.wallets,
+            tokenCount: holderById.get(account.discordId)?.tokens?.length || 0,
+        }));
+        const pending = readTokens().filter(token => !token.verified).map(token => ({
+            discordId: normalizeDiscordId(token.discordId), walletAddress: token.walletAddress,
+            createdAt: token.createdAt, expiresAt: token.expiresAt,
+        }));
+        const statusFile = path.join(dataDir, 'holder-status.json');
+        const monitoring = fs.existsSync(statusFile) ? JSON.parse(fs.readFileSync(statusFile, 'utf8')) : null;
+        res.json({
+            counts: {
+                accounts: users.length, wallets: new Set(users.flatMap(user => user.wallets.map(wallet => wallet.walletAddress))).size,
+                holders: users.filter(user => user.tokenCount > 0).length,
+                solarians: new Set(holders.filter(holder => accounts.has(normalizeDiscordId(holder.discordId)))
+                    .flatMap(holder => (holder.tokens || []).map(token => token.mint))).size,
+                collection: solariansMintList.length, pending: pending.length,
+            },
+            monitoring, users, pending,
+        });
+    } catch (error) {
+        console.error('❌ Admin overview failed:', error.message);
+        res.status(500).json({ error: 'Unable to read the admin dashboard data.' });
+    }
+});
+
+app.post('/api/admin/royalty-check', requireAdmin, async (req, res) => {
+    const signature = String(req.body?.signature || '').trim();
+    if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) return res.status(400).json({ error: 'Enter a Solana transaction signature.' });
+    let salePrice;
+    try { salePrice = parseSalePrice(req.body?.salePrice); }
+    catch (error) { return res.status(400).json({ error: error.message }); }
+    if (!process.env.SOLANA_RPC_URL) return res.status(503).json({ error: 'Solana RPC is not configured.' });
+    try {
+        const result = await checkRoyalty(process.env.SOLANA_RPC_URL, signature, salePrice);
+        res.json(result);
+    } catch {
+        res.status(502).json({ error: 'Unable to obtain the finalized transaction or current royalty metadata from RPC.' });
+    }
+});
+
+app.post('/api/admin/logout', (req, res) => {
+    res.clearCookie(ADMIN_COOKIE, adminCookieOptions());
+    res.sendStatus(204);
+});
 
 // ✅ Helper Function to Write Tokens Safely
 const writeTokens = (tokens) => {
