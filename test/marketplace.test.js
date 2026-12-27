@@ -179,18 +179,6 @@ test('marketplace switches suppress disabled types and previous activation windo
   assert.equal(marketplaceEnabled(settings), false);
 });
 
-test('durable inbox batches decoding and deduplicates announcements across restarts and retries', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-marketplace-test-'));
-  const inboxFile = path.join(dir, 'inbox.json');
-  const outboxFile = path.join(dir, 'outbox.json');
-  const inbox = new MarketplaceInbox(inboxFile);
-  let attempted = 0;
-  let fail = true;
-  const sent = [];
-  const send = async event => {
-    if (event.type === 'sale' && fail) { attempted++; throw Error('simulated Discord failure'); }
-    sent.push(event);
-  };
 test('relisting cooldown survives restart and applies only to the same seller and mint', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-relist-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -216,6 +204,18 @@ test('relisting cooldown survives restart and applies only to the same seller an
   assert.equal(sent.at(-1), 'later');
 });
 
+test('durable inbox batches decoding and deduplicates announcements across restarts and retries', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-marketplace-test-'));
+  const inboxFile = path.join(dir, 'inbox.json');
+  const outboxFile = path.join(dir, 'outbox.json');
+  const inbox = new MarketplaceInbox(inboxFile);
+  let attempted = 0;
+  let fail = true;
+  const sent = [];
+  const send = async event => {
+    if (event.type === 'sale' && fail) { attempted++; throw Error('simulated Discord failure'); }
+    sent.push(event);
+  };
   const outbox = new MarketplaceOutbox(outboxFile, send);
   const response = [decoded(signature, [tensorEvent('Taker', taker)], [tokenTransfer(seller, buyer)]), decoded(signature2, [magic('sell')])];
   const decoder = sigs => decodeMarketplaceBatch('test', sigs, async (url, options) => {

@@ -120,8 +120,6 @@ class MarketplaceOutbox {
     void this.drain();
   }
 
-  async drain() {
-    if (this.running) return;
   isRecentRelist(event) {
     if (event.type !== 'listing') return false;
     const cutoff = Date.now() - RELIST_COOLDOWN_MS;
@@ -132,6 +130,8 @@ class MarketplaceOutbox {
     return false;
   }
 
+  async drain() {
+    if (this.running) return;
     this.running = true;
     try {
       for (const entry of this.entries.values()) {
