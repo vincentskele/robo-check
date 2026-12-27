@@ -191,6 +191,31 @@ test('durable inbox batches decoding and deduplicates announcements across resta
     if (event.type === 'sale' && fail) { attempted++; throw Error('simulated Discord failure'); }
     sent.push(event);
   };
+test('relisting cooldown survives restart and applies only to the same seller and mint', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-relist-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'outbox.json');
+  const sent = [];
+  const send = async event => { sent.push(event.id); };
+  const [listing] = parseMarketplaceEvents(data([magic('sell')]));
+  const outbox = new MarketplaceOutbox(file, send);
+  outbox.enqueue([{ ...listing, id: 'first' }]);
+  await eventually(() => !outbox.running);
+  const restarted = new MarketplaceOutbox(file, send);
+  restarted.enqueue([
+    { ...listing, id: 'repeat', marketplace: 'Tensor', price: '1200000000' },
+    { ...listing, id: 'seller', seller: buyer },
+    { ...listing, id: 'mint', mint: otherMint },
+    { ...listing, id: 'sale', type: 'sale', buyer },
+  ]);
+  await eventually(() => !restarted.running);
+  assert.deepEqual(sent, ['first', 'seller', 'mint', 'sale']);
+  restarted.entries.get('first').sentAt -= 3600000;
+  restarted.enqueue([{ ...listing, id: 'later' }]);
+  await eventually(() => !restarted.running);
+  assert.equal(sent.at(-1), 'later');
+});
+
   const outbox = new MarketplaceOutbox(outboxFile, send);
   const response = [decoded(signature, [tensorEvent('Taker', taker)], [tokenTransfer(seller, buyer)]), decoded(signature2, [magic('sell')])];
   const decoder = sigs => decodeMarketplaceBatch('test', sigs, async (url, options) => {

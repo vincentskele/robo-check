@@ -14,6 +14,7 @@ const { setting } = require('./adminSettings');
 
 const SENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RETRY_MS = 30000;
+const RELIST_COOLDOWN_MS = 60 * 60 * 1000;
 
 function sol(amount) {
   const value = BigInt(amount);
@@ -121,12 +122,26 @@ class MarketplaceOutbox {
 
   async drain() {
     if (this.running) return;
+  isRecentRelist(event) {
+    if (event.type !== 'listing') return false;
+    const cutoff = Date.now() - RELIST_COOLDOWN_MS;
+    for (const { event: previous, sentAt, delivery } of this.entries.values()) {
+      if (delivery === 'sent' && sentAt > cutoff && previous.type === 'listing' &&
+          previous.mint === event.mint && previous.seller === event.seller) return true;
+    }
+    return false;
+  }
+
     this.running = true;
     try {
       for (const entry of this.entries.values()) {
         if (entry.sentAt || entry.retryAt > Date.now()) continue;
         try {
-          entry.delivery = await this.send(entry.event) === false ? 'skipped' : 'sent';
+          if (this.isRecentRelist(entry.event)) {
+            entry.delivery = 'relist';
+          } else {
+            entry.delivery = await this.send(entry.event) === false ? 'skipped' : 'sent';
+          }
           entry.sentAt = Date.now();
           this.save();
         } catch (error) {
