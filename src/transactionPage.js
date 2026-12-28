@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { dataDir } = require('./accountStore');
 const { formatSol } = require('./marketplaceEvents');
+const { archivedEvents } = require('./marketplaceHistory');
 
 const explorers = [
   ['Solana Explorer', 'explorer.solana.com'],
@@ -66,11 +67,14 @@ module.exports = async function transactionPage(req, res) {
   }
   let details = '';
   try {
-    const outbox = await snapshot('marketplace-outbox.json', []);
-    const matches = outbox.filter(({ event }) => event.signature === signature);
+    let matches = archivedEvents(dataDir, signature);
+    if (!matches.length) {
+      const outbox = await snapshot('marketplace-outbox.json', []);
+      matches = outbox.map(entry => entry.event).filter(event => event.signature === signature);
+    }
     if (matches.length) {
       const metadata = await snapshot('metadata.json', {});
-      details = matches.map(({ event }) => movement(event, metadata[event.mint])).join('');
+      details = matches.map(event => movement(event, metadata[event.mint])).join('');
     }
   } catch (error) {
     console.error('Unable to load transaction details:', error.message);

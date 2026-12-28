@@ -4,7 +4,7 @@ Robo-Check links a Solana wallet to a Discord account after a small, exact SOL t
 
 ## Setup
 
-Use Node.js 22 or newer. Provide `src/data/metadata.json` for Solarian metadata; this generated file is intentionally not tracked by Git.
+Use Node.js 22.5 or newer. Provide `src/data/metadata.json` for Solarian metadata; this generated file is intentionally not tracked by Git.
 
 ```sh
 git clone https://github.com/vincentskele/robo-check.git
@@ -40,5 +40,7 @@ The Discord bot discovers the guild's uniquely named `sales` and `listings` text
 The admin dashboard's Feature controls save settings in `src/data/feature-settings.json` (or the configured runtime data directory), overriding the corresponding environment defaults. Changes persist across restarts and take effect automatically. The marketplace feed can be paused globally or by announcement type, and the automatic royalty lookup can be switched off. Disabling the feed or both announcement types pauses its dedicated Helius webhook and discards incoming events during the disabled period. The dashboard also controls new wallet verification requests, confirmation DMs, Discord role synchronization, live holder subscriptions, and manual royalty audits.
 
 With a public HTTPS `BASE_URL`, Robo-Check registers one authenticated Helius raw webhook for all 9,900 Solarian mints. It persists matching marketplace transactions before acknowledging delivery, batch-decodes them with Parsed Events, and sends deduplicated embeds for recognized Tensor and Magic Eden SOL listings and sales, including single-sale Magic Eden MMM pool fills with executed prices in their transaction logs. The Royalties field indicates whether the full configured royalty was paid when the payment can be verified. Delistings, bids, private listings, and unsupported payment currencies are excluded. Off-chain activity and other marketplace programs are outside this feed's coverage. Helius charges one credit per webhook event, with additional decoding credits for relevant marketplace batches and transaction lookup credits for MMM fills. Existing marketplace webhook registrations for unrelated endpoints are preserved.
+
+Back up `marketplace-history.sqlite` in the runtime data directory with the metadata. The bot archives posted listings and sales indefinitely and imports existing posts from the seven-day outbox on startup. Use `npm start` to enable SQLite for the bot and web server.
 
 On the Solarians server, the PM2 application is named `veri` and runs `npm start` from `/root/robo-check`. After pulling, run `npm ci --omit=dev` and restart it with `pm2 restart veri`. The metadata generation scratchpad uses a development dependency and needs a full `npm ci` when run manually.

@@ -11,6 +11,7 @@ const { MarketplaceInbox } = require('./marketplaceInbox');
 const { heliusApiKey, marketplaceWebhookUrl, ensureMarketplaceWebhook, pauseMarketplaceWebhook } = require('./marketplaceWebhook');
 const { readFeatureSettings, marketplaceEnabled, marketplaceEventEnabled } = require('./featureSettings');
 const { setting } = require('./adminSettings');
+const { archiveEvents } = require('./marketplaceHistory');
 
 const SENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RETRY_MS = 30000;
@@ -92,12 +93,25 @@ class MarketplaceOutbox {
     const stored = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
     if (!Array.isArray(stored)) throw new Error('Invalid marketplace outbox.');
     this.entries = new Map(stored.map(entry => [entry.event.id, entry]));
+    this.unarchived = new Set(stored.filter(entry => entry.delivery === 'sent'));
+    this.archive();
     this.running = false;
+  }
+
+  archive() {
+    if (!this.unarchived.size) return;
+    try {
+      archiveEvents(path.dirname(this.file), this.unarchived);
+      this.unarchived.clear();
+    } catch (error) {
+      console.error('Marketplace archive failed, retrying:', error.message);
+    }
   }
 
   save() {
     const cutoff = Date.now() - SENT_RETENTION_MS;
-    const retained = [...this.entries.values()].filter(entry => !entry.sentAt || entry.sentAt >= cutoff);
+    const retained = [...this.entries.values()].filter(entry =>
+      !entry.sentAt || entry.sentAt >= cutoff || this.unarchived.has(entry));
     writeJsonAtomic(this.file, retained);
     this.entries = new Map(retained.map(entry => [entry.event.id, entry]));
   }
@@ -132,6 +146,7 @@ class MarketplaceOutbox {
     if (this.running) return;
     this.running = true;
     try {
+      this.archive();
       for (const entry of this.entries.values()) {
         if (entry.sentAt || entry.retryAt > Date.now()) continue;
         try {
@@ -142,6 +157,10 @@ class MarketplaceOutbox {
           }
           entry.sentAt = Date.now();
           this.save();
+          if (entry.delivery === 'sent') {
+            this.unarchived.add(entry);
+            this.archive();
+          }
         } catch (error) {
           entry.sentAt = null;
           entry.retryAt = Date.now() + RETRY_MS;

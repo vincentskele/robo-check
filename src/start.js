@@ -7,7 +7,8 @@ let stopping = false;
 
 function start(service) {
   if (stopping) return;
-  const child = spawn(process.execPath, [path.join(__dirname, service)], {
+  const flags = ['server.js', 'bot.js'].includes(service) ? ['--experimental-sqlite'] : [];
+  const child = spawn(process.execPath, [...flags, path.join(__dirname, service)], {
     cwd: path.resolve(__dirname, '..'),
     env: process.env,
     stdio: 'inherit',

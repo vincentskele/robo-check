@@ -256,6 +256,9 @@ test('durable inbox batches decoding and deduplicates announcements across resta
     const restarted = new MarketplaceOutbox(outboxFile, send);
     await restarted.drain();
     assert.deepEqual(sent.map(event => event.type), ['listing', 'sale']);
+    const { archivedEvents } = require('../src/marketplaceHistory');
+    assert.equal(archivedEvents(dir, signature).length, 1);
+    assert.equal(archivedEvents(dir, signature2).length, 1);
     restarted.enqueue(decodedMarketplaceEvents(response[0]));
     await restarted.drain();
     assert.equal(sent.length, 2);
@@ -275,7 +278,7 @@ test('HTTP receiver authenticates Helius and persists matching transactions befo
   const adminId = '123456789012345678';
   const tokenPayload = Buffer.from(JSON.stringify({discordId: adminId, exp: Date.now() + 60000})).toString('base64url');
   const adminToken = `${tokenPayload}.${crypto.createHmac('sha256', secret).update(tokenPayload).digest('base64url')}`;
-  const child = spawn(process.execPath, ['src/server.js'], { cwd: path.resolve(__dirname, '..'),
+  const child = spawn(process.execPath, ['--experimental-sqlite', 'src/server.js'], { cwd: path.resolve(__dirname, '..'),
     env: { ...process.env, PORT: String(port), BASE_URL: base, TOKEN: 'test-bot', DISCORD_ACCOUNT_TOKEN_SECRET: secret, ROBO_CHECK_DATA_DIR: dir,
       ADMIN_DISCORD_IDS: adminId, SOLARIAN_MARKETPLACE_FEED_ENABLED: 'false' }, stdio: 'ignore' });
   const url = `${base}/api/marketplace/webhook`;
@@ -310,6 +313,13 @@ test('HTTP receiver authenticates Helius and persists matching transactions befo
     const listed = await (await fetch(`${base}/tx/${signature2}`)).text();
     assert.ok(listed.includes('Asking price'));
     assert.ok(!listed.includes('Buyer'));
+    const outboxFile = path.join(dir, 'marketplace-outbox.json');
+    const expired = [sale, listing].map(event => ({ event, delivery: 'sent', sentAt: Date.now() - 8 * 86400000 }));
+    fs.writeFileSync(outboxFile, JSON.stringify(expired));
+    new MarketplaceOutbox(outboxFile).save();
+    assert.deepEqual(JSON.parse(fs.readFileSync(outboxFile)), []);
+    assert.equal(await (await fetch(`${base}/tx/${signature}`)).text(), sold);
+    assert.equal(await (await fetch(`${base}/tx/${signature2}`)).text(), listed);
     const inboxFile = path.join(dir, 'marketplace-inbox.json');
     assert.equal((await post('bad', [raw(signature)])).status, 401);
     assert.equal(fs.existsSync(inboxFile), false);
