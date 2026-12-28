@@ -221,45 +221,7 @@ app.use((req, res, next) => {
 
 // ✅ Serve Static Files
 const publicPath = path.resolve(__dirname, 'public');
-app.get('/tx/:signature', (req, res) => {
-    const { signature } = req.params;
-    if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) {
-        return res.status(400).type('text').send('Invalid Solana transaction signature.');
-    }
-    res.send(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>View transaction | Robo-Check</title>
-  <link rel="icon" href="/favicon.png">
-  <style>
-    body { margin: 0; min-height: 100dvh; display: grid; place-items: center;
-      background: #202435; color: #fff; font: 16px system-ui, sans-serif; }
-    main { width: min(360px, 90vw); padding: 24px; box-sizing: border-box;
-      background: #343b54; border-radius: 16px; box-shadow: 0 12px 40px #14172566; }
-    h1 { font-size: 22px; margin: 0 0 8px; }
-    code { color: #c8cde0; overflow-wrap: anywhere; font-size: 12px; }
-    nav { display: grid; gap: 10px; margin-top: 22px; }
-    a { display: flex; justify-content: space-between; padding: 14px 16px; color: #fff;
-      text-decoration: none; background: #50597a; border-radius: 8px; font-weight: 600; }
-    a:hover, a:focus-visible { background: #f2a24b; color: #202435; }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>Choose a Solana explorer</h1>
-    <code>${signature}</code>
-    <nav aria-label="Transaction explorers">
-      <a href="https://explorer.solana.com/tx/${signature}">Solana Explorer <span aria-hidden="true">→</span></a>
-      <a href="https://solscan.io/tx/${signature}">Solscan <span aria-hidden="true">→</span></a>
-      <a href="https://solana.fm/tx/${signature}">SolanaFM <span aria-hidden="true">→</span></a>
-      <a href="https://orbmarkets.io/tx/${signature}">Orb <span aria-hidden="true">→</span></a>
-    </nav>
-  </main>
-</body>
-</html>`);
-});
+app.get('/tx/:signature', require('./transactionPage'));
 // The holders directory is served by Volt so its existing login can be used.
 app.get(['/holders', '/holders.html'], (req, res) => {
     res.redirect('https://volt.solarians.world/verified-holders');

@@ -296,6 +296,20 @@ test('HTTP receiver authenticates Helius and persists matching transactions befo
       assert.ok(page.includes(`href="https://${host}/tx/${signature}"`));
     }
     assert.equal((await fetch(`${base}/tx/invalid`)).status, 400);
+    const [sale] = parseMarketplaceEvents(data([magic('execute_sale_v2')]));
+    const [listing] = parseMarketplaceEvents(data([magic('sell')], [], signature2));
+    fs.writeFileSync(path.join(dir, 'metadata.json'), JSON.stringify({
+      [mint]: { image: 'https://arweave.net/solarian' },
+    }));
+    fs.writeFileSync(path.join(dir, 'marketplace-outbox.json'), JSON.stringify([{ event: sale }, { event: listing }]));
+    const sold = await (await fetch(`${base}/tx/${signature}`)).text();
+    assert.ok(sold.includes('https://arweave.net/solarian'));
+    assert.ok(sold.includes(`https://magiceden.io/u/${sale.seller}`));
+    assert.ok(sold.includes(`https://magiceden.io/u/${sale.buyer}`));
+    assert.ok(sold.includes('class="arrow left"'));
+    const listed = await (await fetch(`${base}/tx/${signature2}`)).text();
+    assert.ok(listed.includes('Asking price'));
+    assert.ok(!listed.includes('Buyer'));
     const inboxFile = path.join(dir, 'marketplace-inbox.json');
     assert.equal((await post('bad', [raw(signature)])).status, 401);
     assert.equal(fs.existsSync(inboxFile), false);

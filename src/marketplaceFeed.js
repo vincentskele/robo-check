@@ -6,7 +6,7 @@ const { PermissionFlagsBits } = require('discord.js');
 const { dataDir, buildVerifiedAccountIndex, readVerifiedEntries } = require('./accountStore');
 const { writeJsonAtomic } = require('./atomicJson');
 const { identifyTransfer, assessRoyalty, rpcCall } = require('./royalties');
-const { parseMarketplaceEvents, mmmSaleInstruction, mmmSaleFromLogs } = require('./marketplaceEvents');
+const { formatSol, parseMarketplaceEvents, mmmSaleInstruction, mmmSaleFromLogs } = require('./marketplaceEvents');
 const { MarketplaceInbox } = require('./marketplaceInbox');
 const { heliusApiKey, marketplaceWebhookUrl, ensureMarketplaceWebhook, pauseMarketplaceWebhook } = require('./marketplaceWebhook');
 const { readFeatureSettings, marketplaceEnabled, marketplaceEventEnabled } = require('./featureSettings');
@@ -15,12 +15,6 @@ const { setting } = require('./adminSettings');
 const SENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RETRY_MS = 30000;
 const RELIST_COOLDOWN_MS = 4 * 60 * 60 * 1000;
-
-function sol(amount) {
-  const value = BigInt(amount);
-  const fractional = (value % 1000000000n).toString().padStart(9, '0').replace(/0+$/, '');
-  return `${value / 1000000000n}${fractional ? `.${fractional}` : ''} SOL`;
-}
 
 function walletLabel(wallet, linkedAccounts = new Map()) {
   const id = linkedAccounts.get(wallet);
@@ -41,7 +35,7 @@ function royaltyLabel(audit) {
 function buildMarketplaceMessage(event, metadata = {}, audit, linkedAccounts = new Map()) {
   const sale = event.type === 'sale';
   const fields = [
-    { name: 'Price', value: sol(event.price), inline: true },
+    { name: 'Price', value: formatSol(event.price), inline: true },
     { name: 'Marketplace', value: event.marketplace, inline: true },
     { name: event.sellerIsEscrow ? 'Escrow source' : sale ? 'Seller' : 'Listed by', value: walletLabel(event.seller, linkedAccounts), inline: true },
   ];

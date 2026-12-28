@@ -9,6 +9,12 @@ const solarianMints = new Set(solariansMintList);
 const magicEdenListings = new Set(['sell', 'sell_v2', 'sell_v3']);
 const magicEdenSales = new Set(['execute_sale', 'execute_sale_v2', 'execute_sale_v3', 'execute_sale_v4']);
 
+function formatSol(amount) {
+  const value = BigInt(amount);
+  const fractional = (value % 1000000000n).toString().padStart(9, '0').replace(/0+$/, '');
+  return `${value / 1000000000n}${fractional ? `.${fractional}` : ''} SOL`;
+}
+
 function lamports(value, allowZero = false) {
   if (!/^\d+$/.test(String(value))) return null;
   const amount = BigInt(value);
@@ -161,4 +167,4 @@ function parseMarketplaceEvents(value) {
   return [...events.values()];
 }
 
-module.exports = { TENSOR, MAGIC_EDEN, MAGIC_EDEN_MMM, MARKETPLACE_PROGRAMS, parseMarketplaceEvents, mmmSaleInstruction, mmmSaleFromLogs };
+module.exports = { formatSol, TENSOR, MAGIC_EDEN, MAGIC_EDEN_MMM, MARKETPLACE_PROGRAMS, parseMarketplaceEvents, mmmSaleInstruction, mmmSaleFromLogs };

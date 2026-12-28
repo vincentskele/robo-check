@@ -1,0 +1,54 @@
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: #202435;
+  color: white;
+  font: 16px system-ui, sans-serif;
+}
+
+main {
+  width: min(640px, 95vw);
+  box-sizing: border-box;
+  padding: clamp(12px, 4vw, 28px);
+  background: #343b54;
+  border-radius: 16px;
+  box-shadow: 0 12px 40px #14172566;
+}
+
+h1, h2 { font-size: 21px; margin: 0 0 10px; }
+section { padding-bottom: 24px; margin-bottom: 22px; border-bottom: 1px solid #59617b; }
+.trade { display: grid; grid-template-columns: 1fr 2fr 1fr; align-items: center; gap: 18px 6px; padding: 10px 0; }
+.wallet { display: grid; justify-items: center; gap: 7px; padding: 16px 4px; }
+.wallet code { font-size: clamp(10px, 2.7vw, 15px); }
+small { color: #ffbf79; font-size: 12px; }
+.left { grid-column: 1 / -1; grid-row: 2; margin-inline: 12%; }
+.arrow { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.arrow::before, .arrow::after { content: ""; flex: 1; height: 2px; background: #62dfba; }
+.left::before, .left::after { background: #f2a24b; }
+.right::after, .left::before { height: 12px; clip-path: polygon(0 42%, calc(100% - 9px) 42%, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, calc(100% - 9px) 58%, 0 58%); }
+.left::before { transform: rotate(180deg); }
+img { width: min(112px, 24vw); height: auto; border-radius: 10px; image-rendering: pixelated; }
+.amount { display: inline-flex; align-items: center; gap: 6px; font-size: clamp(11px, 3vw, 16px); font-weight: 700; }
+.amount i {
+  width: 17px;
+  height: 14px;
+  transform: skew(-28deg);
+  background: linear-gradient(30deg, #00ffa3, #9945ff);
+  mask: linear-gradient(black 0 24%, transparent 24% 38%, black 38% 62%, transparent 62% 76%, black 76%);
+}
+.listing { display: grid; justify-items: center; gap: 12px; }
+.signature { color: #c8cde0; overflow-wrap: anywhere; font-size: 12px; }
+nav { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+a { color: white; text-decoration: none; background: #50597a; border-radius: 8px; font-weight: 600; }
+nav a { display: flex; justify-content: space-between; padding: 14px; }
+a:hover, a:focus-visible { background: #f2a24b; color: #202435; }
+a:hover small, a:focus-visible small { color: inherit; }
+@media (max-width: 480px) {
+  nav { grid-template-columns: 1fr; }
+  .trade { grid-template-columns: 1fr 1.8fr 1fr; column-gap: 3px; }
+  .arrow { gap: 3px; }
+  .amount i { width: 12px; height: 10px; }
+  .amount { gap: 3px; }
+}
