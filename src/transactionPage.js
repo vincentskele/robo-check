@@ -31,7 +31,8 @@ function wallet(address, label, escrow = false) {
   const short = address.slice(0, 4) + '…' + address.slice(-4);
   const content = `<strong>${label}</strong><code>${short}</code>`;
   if (escrow) return `<div class="wallet">${content}</div>`;
-  return `<a class="wallet" href="https://magiceden.io/u/${address}" aria-label="${label} ${address} NFT portfolio">
+  return `<a class="wallet" href="https://magiceden.io/u/${address}" target="_blank" rel="noopener noreferrer"
+    aria-label="${label} ${address} NFT portfolio (opens in a new tab)">
     ${content}<small>Portfolio ↗</small>
   </a>`;
 }

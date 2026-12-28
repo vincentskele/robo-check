@@ -307,8 +307,9 @@ test('HTTP receiver authenticates Helius and persists matching transactions befo
     fs.writeFileSync(path.join(dir, 'marketplace-outbox.json'), JSON.stringify([{ event: sale }, { event: listing }]));
     const sold = await (await fetch(`${base}/tx/${signature}`)).text();
     assert.ok(sold.includes('https://arweave.net/solarian'));
-    assert.ok(sold.includes(`https://magiceden.io/u/${sale.seller}`));
-    assert.ok(sold.includes(`https://magiceden.io/u/${sale.buyer}`));
+    for (const wallet of [sale.seller, sale.buyer]) {
+      assert.ok(sold.includes(`href="https://magiceden.io/u/${wallet}" target="_blank" rel="noopener noreferrer"`));
+    }
     assert.ok(sold.includes('class="arrow left"'));
     const listed = await (await fetch(`${base}/tx/${signature2}`)).text();
     assert.ok(listed.includes('Asking price'));
