@@ -50,6 +50,8 @@ function buildMarketplaceMessage(event, metadata = {}, audit, linkedAccounts = n
     const royalties = royaltyLabel(audit);
     if (royalties) fields.push({ name: 'Royalties', value: royalties, inline: true });
   }
+  const title = Array.isArray(metadata.attributes) && metadata.attributes.find(attr => attr?.trait_type === 'Title')?.value;
+  if (typeof title === 'string' && title.trim()) fields.push({ name: 'Title', value: title.trim().slice(0, 1024), inline: true });
   const mint = encodeURIComponent(event.mint);
   const marketplaceUrl = event.marketplace === 'Tensor' ? `https://www.tensor.trade/item/${mint}` : `https://magiceden.io/item-details/${mint}`;
   const embed = {

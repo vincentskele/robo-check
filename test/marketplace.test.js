@@ -103,6 +103,18 @@ test('Magic Eden MMM pool sales use executed price and royalty logs rather than 
   assert.equal(royaltyLabel(null), null);
 });
 
+test('sales and listings include the Solarian Title trait when available', () => {
+  const metadata = { name: 'Solarian', attributes: [{ trait_type: 'Title', value: 'Spy' }] };
+  const [sale] = parseMarketplaceEvents(data([magic('execute_sale_v2')]));
+  const [listing] = parseMarketplaceEvents(data([magic('sell')]));
+  for (const event of [sale, listing]) {
+    const message = buildMarketplaceMessage(event, metadata);
+    assert.equal(message.embeds[0].fields.find(field => field.name === 'Title').value, 'Spy');
+    assert.equal(message.embeds[0].title, 'Solarian');
+    assert.equal(buildMarketplaceMessage(event).embeds[0].fields.some(field => field.name === 'Title'), false);
+  }
+});
+
 test('marketplace webhook registration covers the collection once and preserves existing unrelated webhooks', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-webhook-test-'));
   const existing = [{ webhookID: 'unrelated', webhookURL: 'https://other.example/webhook', webhookType: 'raw' }];
