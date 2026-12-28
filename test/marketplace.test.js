@@ -210,15 +210,13 @@ test('relisting cooldown survives restart and applies only to the same seller an
   ]);
   await eventually(() => !restarted.running);
   assert.deepEqual(sent, ['first', 'seller', 'mint', 'sale']);
-  const day = 24 * 60 * 60 * 1000;
-  restarted.entries.get('first').sentAt -= day;
-  restarted.entries.get('repeat').sentAt -= 61 * 60 * 1000;
+  const hour = 60 * 60 * 1000;
+  restarted.entries.get('first').sentAt -= 3 * hour;
   restarted.enqueue([{ ...listing, id: 'hourly', price: '1404300000' }]);
   await eventually(() => !restarted.running);
   assert.equal(restarted.entries.get('hourly').delivery, 'relist');
   assert.deepEqual(sent, ['first', 'seller', 'mint', 'sale']);
-  restarted.entries.get('repeat').sentAt -= day;
-  restarted.entries.get('hourly').sentAt -= day;
+  restarted.entries.get('first').sentAt -= hour;
   restarted.enqueue([{ ...listing, id: 'later' }]);
   await eventually(() => !restarted.running);
   assert.equal(sent.at(-1), 'later');
