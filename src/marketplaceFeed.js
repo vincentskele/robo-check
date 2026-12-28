@@ -53,12 +53,14 @@ function buildMarketplaceMessage(event, metadata = {}, audit, linkedAccounts = n
   const title = Array.isArray(metadata.attributes) && metadata.attributes.find(attr => attr?.trait_type === 'Title')?.value;
   if (typeof title === 'string' && title.trim()) fields.push({ name: 'Title', value: title.trim().slice(0, 1024), inline: true });
   const mint = encodeURIComponent(event.mint);
+  const webhook = marketplaceWebhookUrl(process.env.BASE_URL);
+  const transactionUrl = new URL(`/tx/${encodeURIComponent(event.signature)}`, webhook || 'https://explorer.solana.com');
   const marketplaceUrl = event.marketplace === 'Tensor' ? `https://www.tensor.trade/item/${mint}` : `https://magiceden.io/item-details/${mint}`;
   const embed = {
     title: String(metadata.name || `Solarian ${event.mint.slice(0, 6)}`).slice(0, 256),
     url: marketplaceUrl,
     color: sale ? 0x56c5a0 : 0xf2a24b,
-    description: `${sale ? '🟢 Solarian sold' : '🟠 Solarian listed'} · [View transaction](https://explorer.solana.com/tx/${encodeURIComponent(event.signature)})`,
+    description: `${sale ? '🟢 Solarian sold' : '🟠 Solarian listed'} · [View transaction](${transactionUrl})`,
     fields, footer: { text: 'ROBO-CHECK • Solarians' },
     timestamp: new Date(event.blockTime ? event.blockTime * 1000 : event.receivedAt || Date.now()).toISOString(),
   };

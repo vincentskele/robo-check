@@ -289,6 +289,13 @@ test('HTTP receiver authenticates Helius and persists matching transactions befo
       await delay(100);
     }
     assert.ok(ready);
+    const chooser = await fetch(`${base}/tx/${signature}`);
+    assert.equal(chooser.status, 200);
+    const page = await chooser.text();
+    for (const host of ['explorer.solana.com', 'solscan.io', 'solana.fm', 'orbmarkets.io']) {
+      assert.ok(page.includes(`href="https://${host}/tx/${signature}"`));
+    }
+    assert.equal((await fetch(`${base}/tx/invalid`)).status, 400);
     const inboxFile = path.join(dir, 'marketplace-inbox.json');
     assert.equal((await post('bad', [raw(signature)])).status, 401);
     assert.equal(fs.existsSync(inboxFile), false);
