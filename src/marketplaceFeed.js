@@ -14,7 +14,7 @@ const { setting } = require('./adminSettings');
 
 const SENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RETRY_MS = 30000;
-const RELIST_COOLDOWN_MS = 60 * 60 * 1000;
+const RELIST_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 function sol(amount) {
   const value = BigInt(amount);
@@ -126,7 +126,8 @@ class MarketplaceOutbox {
     if (event.type !== 'listing') return false;
     const cutoff = Date.now() - RELIST_COOLDOWN_MS;
     for (const { event: previous, sentAt, delivery } of this.entries.values()) {
-      if (delivery === 'sent' && sentAt > cutoff && previous.type === 'listing' &&
+      // Suppressed price updates extend the quiet period across restarts.
+      if ((delivery === 'sent' || delivery === 'relist') && sentAt > cutoff && previous.type === 'listing' &&
           previous.mint === event.mint && previous.seller === event.seller) return true;
     }
     return false;
