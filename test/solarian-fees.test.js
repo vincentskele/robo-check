@@ -98,7 +98,11 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
     getAsset: { id: mint, royalty: { royalty_model: 'creators', basis_points: 500 }, creators: [{ address: creator, share: 100 }] },
   };
   t.mock.method(global, 'fetch', async (url, options) => {
-    const { method } = JSON.parse(options.body);
+    const { method, params } = JSON.parse(options.body);
+    if (method === 'getTransaction' && params[0] === 'move') return Response.json({ result: results.move });
+    if (method === 'getSignaturesForAddress' && params[0] === 'current') {
+      return Response.json({ result: [{ signature: 'move' }] });
+    }
     if (method) return Response.json({ result: results[method] });
     return Response.json([{ signature: 'sale', parserStatus: 'OK', parsed: { transactionStatus: 'OK', instructions: [instruction] } }]);
   });
@@ -128,6 +132,27 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
     },
   });
 
+  const current = { ...holding, owner: 'holder' };
+  results.getTokenAccountsByOwner.value[0].pubkey = 'current';
+  results.move = {
+    transaction: { message: {
+      accountKeys: [{ pubkey: 'current' }, { pubkey: 'token' }],
+      instructions: [{ program: 'spl-token', parsed: {
+        type: 'transferChecked', info: { source: 'token', destination: 'current' },
+      } }],
+    } },
+    meta: {
+      preTokenBalances: [{ ...balance('buyer'), accountIndex: 1 }],
+      postTokenBalances: [balance('holder')],
+    },
+  };
+  await inspectBatch(db, [current]);
+  assert.equal(adminFee(db, current).sale, 'sale');
+  assert.equal(feeFor(db, 'user', 'holder', mint).amount, '51969000');
+  results.move.transaction.message.instructions.push(payment('seller', 1000));
+  await inspectBatch(db, [current]);
+  assert.equal(feeFor(db, 'user', 'holder', mint).status, 'review');
+  results.getTokenAccountsByOwner.value[0].pubkey = 'token';
   tx.transaction.message.accountKeys[1].pubkey = 'other';
   assert.deepEqual(await inspectBatch(db, [holding]), []);
   assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'review');

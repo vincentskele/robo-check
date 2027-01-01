@@ -42,6 +42,9 @@ function openFees(filename = file) {
   if (!db.prepare('PRAGMA table_info(audits)').all().some(column => column.name === 'breakdown')) {
     db.exec('ALTER TABLE audits ADD COLUMN breakdown TEXT');
   }
+  if (!db.prepare('PRAGMA table_info(audits)').all().some(column => column.name === 'acquisition')) {
+    db.exec('ALTER TABLE audits ADD COLUMN acquisition TEXT');
+  }
   return db;
 }
 
@@ -117,22 +120,57 @@ async function acquisition({ mint, owner }) {
   const accounts = await auditRpc('getTokenAccountsByOwner', [owner, { mint }, { ...finalized, encoding: 'jsonParsed' }]);
   const token = accounts.value.find(item => item.account.data.parsed.info.tokenAmount.amount === '1');
   if (!token) return { status: 'review' };
-  const history = await auditRpc('getSignaturesForAddress', [token.pubkey, { ...finalized, limit: 30 }]);
-  for (const { signature, err } of history) {
-    if (err) continue;
-    const tx = await auditRpc('getTransaction', [signature, transactionOptions]);
-    if (!tx?.meta) throw new Error('Transaction unavailable');
-    if (tx.meta.err) continue;
-    const index = tx.transaction.message.accountKeys.findIndex(key => key.pubkey === token.pubkey);
-    const balance = entries => entries?.find(item => item.accountIndex === index && item.mint === mint)?.uiTokenAmount.amount;
-    if (balance(tx.meta.postTokenBalances) !== '1' || balance(tx.meta.preTokenBalances) === '1') continue;
-    const transfer = identifyTransfer(tx.meta);
-    if (transfer?.mint !== mint || transfer.to !== owner) return { status: 'review', sale: signature };
-    const keys = tx.transaction.message.accountKeys;
-    if (!keys.some(key => MARKETPLACE_PROGRAMS.includes(key.pubkey))) return { status: 'review', sale: signature };
-    return { signature, transfer, tx };
+  let address = token.pubkey;
+  let holder = owner;
+  let before;
+  let acquisition;
+  // Follow the exact source token account, excluding the transfer we just traced.
+  // Bound RPC work even for accounts with long histories.
+  let remaining = 30;
+  while (remaining > 0) {
+    const history = await auditRpc('getSignaturesForAddress', [address, { ...finalized, before, limit: remaining }]);
+    let previous;
+    for (const { signature, err } of history) {
+      remaining--;
+      if (err) continue;
+      const tx = await auditRpc('getTransaction', [signature, transactionOptions]);
+      if (!tx?.meta) throw new Error('Transaction unavailable');
+      if (tx.meta.err) continue;
+      const { accountKeys: keys, instructions } = tx.transaction.message;
+      const index = keys.findIndex(key => key.pubkey === address);
+      const balance = entries => entries?.find(item => item.accountIndex === index && item.mint === mint)?.uiTokenAmount.amount;
+      if (balance(tx.meta.postTokenBalances) !== '1' || balance(tx.meta.preTokenBalances) === '1') continue;
+      acquisition ??= signature;
+      const transfer = identifyTransfer(tx.meta);
+      if (transfer?.mint !== mint || transfer.to !== holder) break;
+      if (keys.some(key => MARKETPLACE_PROGRAMS.includes(key.pubkey))) {
+        return { signature, acquisition, transfer, tx };
+      }
+      const source = tx.meta.preTokenBalances.find(item => item.mint === mint && item.uiTokenAmount.amount === '1');
+      const sourceAddress = keys[source.accountIndex]?.pubkey;
+      if (!sourceAddress || !isWalletTransfer(instructions, sourceAddress, address)) break;
+      previous = { address: sourceAddress, holder: transfer.from, before: signature };
+      break;
+    }
+    if (!previous) break;
+    ({ address, holder, before } = previous);
   }
-  return { status: 'review' };
+  return { status: 'review', sale: acquisition, acquisition };
+}
+
+function isWalletTransfer(instructions, source, destination) {
+  let transfers = 0;
+  for (const instruction of instructions || []) {
+    const { program, programId, parsed } = instruction;
+    if (programId === 'ComputeBudget111111111111111111111111111111') continue;
+    if (program === 'spl-associated-token-account' && ['create', 'createIdempotent'].includes(parsed?.type)) continue;
+    if (program !== 'spl-token') return false;
+    if (parsed?.type === 'closeAccount' && parsed.info.account === source) continue;
+    if (!['transfer', 'transferChecked'].includes(parsed?.type) ||
+        parsed.info.source !== source || parsed.info.destination !== destination) return false;
+    transfers++;
+  }
+  return transfers === 1;
 }
 
 async function inspectBatch(db, items) {
@@ -155,12 +193,12 @@ async function inspectBatch(db, items) {
   } catch {
     return failed.concat(candidates.map(candidate => candidate.item));
   }
-  for (const { item, signature, transfer, tx } of candidates) {
+  for (const { item, signature, acquisition, transfer, tx } of candidates) {
     try {
       if (!decoded.has(signature)) throw new Error('Marketplace decoder unavailable');
       const sales = decoded.get(signature)?.filter(event => event.type === 'sale');
-      if (sales?.length !== 1 || sales[0].mint !== item.mint || sales[0].buyer !== item.owner) {
-        saveAudit(db, item, { status: 'review', sale: signature });
+      if (sales?.length !== 1 || sales[0].mint !== item.mint || sales[0].buyer !== transfer.to) {
+        saveAudit(db, item, { status: 'review', sale: signature, acquisition });
         continue;
       }
       const sale = sales[0];
@@ -174,6 +212,10 @@ async function inspectBatch(db, items) {
         !tx.transaction.message.accountKeys.some(key => key.pubkey === audit.creators[0].address) &&
         confirmsMagicEdenPayment(tx, transfer, price);
       const result = missingCreator && !confirmedSale ? { status: 'review' } : quote(audit);
+      if (result.recipient === item.owner) {
+        saveAudit(db, item, { status: 'review', sale: signature, acquisition });
+        continue;
+      }
       if (result.status === 'paid') result.amount = audit.netCreditLamports;
       if (result.status === 'unpaid') {
         result.breakdown = {
@@ -183,7 +225,7 @@ async function inspectBatch(db, items) {
           netCreditLamports: audit.netCreditLamports,
         };
       }
-      saveAudit(db, item, { sale: signature, ...result });
+      saveAudit(db, item, { sale: signature, acquisition, ...result });
     } catch {
       failed.push(item);
     }
@@ -192,30 +234,32 @@ async function inspectBatch(db, items) {
 }
 
 function saveAudit(db, holding, audit) {
+  const acquisition = audit.acquisition || audit.sale || null;
   db.prepare(`DELETE FROM fee_overrides WHERE mint = ? AND
     (owner != ? OR discord != ? OR (acquisition IS NOT NULL AND ? IS NOT NULL AND acquisition != ?))`)
-    .run(holding.mint, holding.owner, holding.discord, audit.sale || null, audit.sale || null);
-  if (audit.sale) {
+    .run(holding.mint, holding.owner, holding.discord, acquisition, acquisition);
+  if (acquisition) {
     db.prepare('UPDATE fee_overrides SET acquisition = ? WHERE mint = ? AND acquisition IS NULL')
-      .run(audit.sale, holding.mint);
+      .run(acquisition, holding.mint);
   }
-  db.prepare('INSERT OR REPLACE INTO audits VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+  db.prepare('INSERT OR REPLACE INTO audits (mint, owner, sale, status, amount, recipient, checked, breakdown, acquisition) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
     holding.mint, holding.owner, audit.sale || null, audit.status, audit.amount || null, audit.recipient || null, Date.now(),
-    audit.breakdown ? JSON.stringify(audit.breakdown) : null
+    audit.breakdown ? JSON.stringify(audit.breakdown) : null, acquisition
   );
 }
 
 function adminFee(db, holding) {
   const { mint, owner, discord } = holding;
   const fee = feeFor(db, discord, owner, mint);
-  const audit = db.prepare('SELECT sale, status, amount, checked FROM audits WHERE mint = ? AND owner = ?').get(mint, owner);
+  const audit = db.prepare('SELECT sale, acquisition, status, amount, checked FROM audits WHERE mint = ? AND owner = ?').get(mint, owner);
   const manual = db.prepare('SELECT revision, actor, reason, changed, amount FROM fee_overrides WHERE mint = ? AND owner = ?').get(mint, owner);
   const receipt = db.prepare('SELECT payment, amount FROM requests WHERE sale = ?').get(manual?.revision || audit?.sale || '');
   return {
     ...fee, amount: fee.amount || receipt?.amount || (manual ? manual.amount : audit?.amount) || null,
     sale: audit?.sale || null, payment: receipt?.payment || null,
+    acquisition: audit?.acquisition || audit?.sale || null,
     automatic: audit?.status || 'checking', manual: manual || null,
-    version: JSON.stringify([owner, audit?.sale, manual?.revision, fee.status, fee.amount, receipt?.payment]),
+    version: JSON.stringify([owner, audit?.sale, audit?.acquisition, manual?.revision, fee.status, fee.amount, receipt?.payment]),
   };
 }
 
@@ -238,7 +282,7 @@ function setFee(db, holding, { status, amount, reason, version }, actor) {
       recipient = new PublicKey(recipient).toBase58();
     }
     db.prepare('INSERT OR REPLACE INTO fee_overrides VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(mint, owner, discord, current.sale, randomUUID(), status, ['unpaid', 'paid'].includes(status) ? amount ?? null : null,
+      .run(mint, owner, discord, current.acquisition, randomUUID(), status, ['unpaid', 'paid'].includes(status) ? amount ?? null : null,
         recipient, actor, reason.trim(), Date.now());
   }
   return adminFee(db, holding);
