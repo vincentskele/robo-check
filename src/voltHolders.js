@@ -14,7 +14,8 @@ function registerVerifiedHolders(app, { authenticateToken, dbGet, dbAll, readHol
     }
 
     app.get('/verified-holders', privateResponse, (req, res) => {
-        res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://arweave.net; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; frame-ancestors 'none'");
+        // NFT metadata and Arweave redirects can point to different HTTPS image hosts.
+        res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; frame-ancestors 'none'");
         res.sendFile(path.join(publicPath, 'holders.html'));
     });
 
