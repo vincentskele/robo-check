@@ -4,6 +4,7 @@ const path = require('node:path');
 const { PublicKey } = require('@solana/web3.js');
 const { dataDir, readWalletHoldings, buildVerifiedAccountIndex, readVerifiedEntries } = require('./accountStore');
 const { rpcCall, identifyTransfer, assessRoyalty } = require('./royalties');
+const { MARKETPLACE_PROGRAMS } = require('./marketplaceEvents');
 const { decodeMarketplaceBatch } = require('./marketplaceFeed');
 const { heliusApiKey } = require('./marketplaceWebhook');
 
@@ -77,7 +78,7 @@ function quote(audit) {
   return { status: 'unpaid', amount: String(amount), recipient: new PublicKey(recipient).toBase58() };
 }
 
-async function inspect({ mint, owner }) {
+async function acquisition({ mint, owner }) {
   const accounts = await rpc('getTokenAccountsByOwner', [owner, { mint }, { ...finalized, encoding: 'jsonParsed' }]);
   const token = accounts.value.find(item => item.account.data.parsed.info.tokenAmount.amount === '1');
   if (!token) return { status: 'review' };
@@ -92,18 +93,52 @@ async function inspect({ mint, owner }) {
     if (balance(tx.meta.postTokenBalances) !== '1' || balance(tx.meta.preTokenBalances) === '1') continue;
     const transfer = identifyTransfer(tx.meta);
     if (transfer?.mint !== mint || transfer.to !== owner) return { status: 'review' };
-    const decoded = await decodeMarketplaceBatch(heliusApiKey(process.env.SOLANA_RPC_URL), [signature]);
-    if (!decoded.has(signature)) throw new Error('Marketplace decoder unavailable');
-    const sales = decoded.get(signature)?.filter(event => event.type === 'sale');
-    if (sales?.length !== 1 || sales[0].mint !== mint || sales[0].buyer !== owner) return { status: 'review' };
-    const sale = sales[0];
-    const asset = await rpc('getAsset', { id: mint });
-    const price = BigInt(sale.price);
-    const marketplace = sale.creatorFee === undefined ? null : { price, fee: BigInt(sale.creatorFee) };
-    const audit = assessRoyalty(tx, asset, { ...transfer, from: sale.seller }, price, marketplace);
-    return { sale: signature, ...quote(audit) };
+    const keys = tx.transaction.message.accountKeys;
+    if (!keys.some(key => MARKETPLACE_PROGRAMS.includes(key.pubkey))) return { status: 'review' };
+    return { signature, transfer, tx };
   }
   return { status: 'review' };
+}
+
+async function inspectBatch(db, items) {
+  const candidates = [];
+  const failed = [];
+  for (const item of items) {
+    try {
+      const result = await acquisition(item);
+      if (result.status) saveAudit(db, item, result);
+      else candidates.push({ item, ...result });
+    } catch {
+      failed.push(item);
+    }
+  }
+  if (!candidates.length) return failed;
+  const signatures = candidates.map(candidate => candidate.signature);
+  let decoded;
+  try {
+    decoded = await decodeMarketplaceBatch(heliusApiKey(process.env.SOLANA_RPC_URL), signatures);
+  } catch {
+    return failed.concat(candidates.map(candidate => candidate.item));
+  }
+  for (const { item, signature, transfer, tx } of candidates) {
+    try {
+      if (!decoded.has(signature)) throw new Error('Marketplace decoder unavailable');
+      const sales = decoded.get(signature)?.filter(event => event.type === 'sale');
+      if (sales?.length !== 1 || sales[0].mint !== item.mint || sales[0].buyer !== item.owner) {
+        saveAudit(db, item, { status: 'review' });
+        continue;
+      }
+      const sale = sales[0];
+      const asset = await rpc('getAsset', { id: item.mint });
+      const price = BigInt(sale.price);
+      const marketplace = sale.creatorFee === undefined ? null : { price, fee: BigInt(sale.creatorFee) };
+      const audit = assessRoyalty(tx, asset, { ...transfer, from: sale.seller }, price, marketplace);
+      saveAudit(db, item, { sale: signature, ...quote(audit) });
+    } catch {
+      failed.push(item);
+    }
+  }
+  return failed;
 }
 
 function saveAudit(db, holding, audit) {
@@ -190,15 +225,11 @@ function startFees(db) {
       const queue = current.map(item => ({ ...item, checked: lookup.get(item.mint, item.owner)?.checked || 0 }))
         .sort((a, b) => a.checked - b.checked);
       const due = queue.filter(item => Date.now() - item.checked >= 3600000 && Date.now() >= (retries.get(item.mint) || 0));
-      for (const item of due.slice(0, 5)) {
-        try {
-          saveAudit(db, item, await inspect(item));
-          retries.delete(item.mint);
-        } catch {
-          retries.set(item.mint, Date.now() + 60000);
-          console.warn('Solarian fee lookup failed. Retrying.');
-        }
-      }
+      const batch = due.slice(0, 10);
+      const failed = await inspectBatch(db, batch);
+      for (const item of batch) retries.delete(item.mint);
+      for (const item of failed) retries.set(item.mint, Date.now() + 60000);
+      if (failed.length) console.warn('Solarian fee lookup failed. Retrying.');
     } catch {
       console.warn('Unable to refresh Solarian fees. Retrying.');
     } finally {
@@ -208,4 +239,4 @@ function startFees(db) {
   run();
 }
 
-module.exports = { inspect, file, openFees, holdings, feeFor, eligibleMints, quote, saveAudit, requestPayment, matchPayment, startFees, rpc };
+module.exports = { inspectBatch, file, openFees, holdings, feeFor, eligibleMints, quote, saveAudit, requestPayment, matchPayment, startFees, rpc };
