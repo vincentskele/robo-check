@@ -17,11 +17,12 @@ const SENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RETRY_MS = 30000;
 const RELIST_COOLDOWN_MS = 4 * 60 * 60 * 1000;
 
-function walletLabel(wallet, linkedAccounts = new Map()) {
+function walletLabel(wallet, linkedAccounts = new Map(), includeLinkedWallet = true) {
   const id = linkedAccounts.get(wallet);
   const short = `${wallet.slice(0, 3)}…${wallet.slice(-3)}`;
   const link = `[${short}](https://explorer.solana.com/address/${encodeURIComponent(wallet)})`;
-  return id ? `<@${id}> (${link})` : link;
+  if (!id) return link;
+  return includeLinkedWallet ? `<@${id}> (${link})` : `<@${id}>`;
 }
 
 function royaltyLabel(audit) {
@@ -55,7 +56,9 @@ function buildMarketplaceMessage(event, metadata = {}, audit, linkedAccounts = n
     title: String(metadata.name || `Solarian ${event.mint.slice(0, 6)}`).slice(0, 256),
     url: marketplaceUrl,
     color: sale ? 0x56c5a0 : 0xf2a24b,
-    description: `${sale ? '🟢 Solarian sold' : '🟠 Solarian listed'} · [View transaction](${transactionUrl})`,
+    description: sale
+      ? `Congrats ${walletLabel(event.buyer, linkedAccounts, false)} on the purchase! 🎉\n[View transaction](${transactionUrl})`
+      : `🟠 Solarian listed · [View transaction](${transactionUrl})`,
     fields, footer: { text: 'ROBO-CHECK • Solarians' },
     timestamp: new Date(event.blockTime ? event.blockTime * 1000 : event.receivedAt || Date.now()).toISOString(),
   };
