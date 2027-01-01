@@ -11,7 +11,7 @@ const { heliusApiKey } = require('./marketplaceWebhook');
 
 const file = path.join(dataDir, 'solarian-fees.sqlite');
 const finalized = { commitment: 'finalized' };
-const transactionOptions = { ...finalized, encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 };
+const transactionOptions = { ...finalized, encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 };
 const rpc = (method, params) => rpcCall(process.env.SOLANA_RPC_URL, method, params);
 
 function openFees(filename = file) {
