@@ -250,26 +250,28 @@ async function acquisition({ mint, owner }) {
         return { status: 'paid', acquisition };
       }
       const transfer = identifyTransfer(tx.meta);
-      if (transfer?.mint !== mint || transfer.to !== holder) break;
+      if (transfer?.mint !== mint || transfer.to !== holder) return { status: 'review', sale: acquisition, acquisition };
       if (keys.some(key => MARKETPLACE_PROGRAMS.includes(key.pubkey))) {
         return { signature, acquisition, transfer, tx };
       }
       const source = tx.meta.preTokenBalances.find(item => item.mint === mint && item.uiTokenAmount.amount === '1');
       const sourceAddress = keys[source.accountIndex]?.pubkey;
-      if (!sourceAddress) break;
+      if (!sourceAddress) return { status: 'review', sale: acquisition, acquisition };
       if (keys.some(key => key.pubkey === ENTANGLER)) {
-        if (originalSwap || !entanglerInstruction(tx, 'Swap')) break;
+        if (originalSwap || !entanglerInstruction(tx, 'Swap')) return { status: 'review', sale: acquisition, acquisition };
         previous = await originalPair(tx, transfer, sourceAddress, signature);
         originalSwap = true;
         break;
       }
-      if (!isWalletTransfer(instructions, sourceAddress, address)) break;
+      if (!isWalletTransfer(instructions, sourceAddress, address)) return { status: 'review', sale: acquisition, acquisition };
       previous = { address: sourceAddress, holder: transfer.from, before: signature };
       break;
     }
     if (!previous) break;
     ({ address, holder, before } = previous);
   }
+  // A completed trace with no sale qualifies. An exhausted scan is inconclusive.
+  if (acquisition && remaining > 0) return { status: 'paid', acquisition };
   return { status: 'review', sale: acquisition, acquisition };
 }
 
@@ -310,9 +312,14 @@ async function inspectBatch(db, items) {
   }
   for (const { item, signature, acquisition, transfer, tx } of candidates) {
     try {
-      if (!decoded.has(signature)) throw new Error('Marketplace decoder unavailable');
-      const sales = decoded.get(signature)?.filter(event => event.type === 'sale');
-      if (sales?.length !== 1 || sales[0].mint !== item.mint || sales[0].buyer !== transfer.to) {
+      const events = decoded.get(signature);
+      if (!events) throw new Error('Marketplace decoder unavailable');
+      const sales = events.filter(event => event.type === 'sale');
+      if (sales.length === 0) {
+        saveAudit(db, item, { status: 'paid', acquisition });
+        continue;
+      }
+      if (sales.length !== 1 || sales[0].mint !== item.mint || sales[0].buyer !== transfer.to) {
         saveAudit(db, item, { status: 'review', sale: signature, acquisition });
         continue;
       }

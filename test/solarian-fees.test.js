@@ -110,8 +110,19 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
       return Response.json({ result: [{ signature: 'move' }] });
     }
     if (method) return Response.json({ result: results[method] });
-    return Response.json([{ signature: 'sale', parserStatus: 'OK', parsed: { transactionStatus: 'OK', instructions: [instruction] } }]);
+    return Response.json([{ signature: 'sale', parserStatus: results.parserStatus || 'OK',
+      parsed: { transactionStatus: 'OK', instructions: [instruction] } }]);
   });
+  const saleName = instruction.instructionName;
+  instruction.instructionName = 'unknown';
+  assert.deepEqual(await inspectBatch(db, [holding]), []);
+  assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'paid');
+  assert.equal(adminFee(db, holding).acquisition, 'sale');
+  assert.equal(adminFee(db, holding).sale, null);
+  results.parserStatus = 'ERROR';
+  assert.deepEqual(await inspectBatch(db, [holding]), [holding]);
+  delete results.parserStatus;
+  instruction.instructionName = saleName;
   assert.deepEqual(await inspectBatch(db, [holding]), []);
   assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'unpaid', amount: '61700000', recipient: creator,
     breakdown: {
@@ -198,7 +209,7 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
   assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'paid');
   results.history.old.transaction.message.instructions.push(payment('seller', 1000));
   await inspectBatch(db, [holding]);
-  assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'review');
+  assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'paid');
 });
 
 test('manual fee corrections survive refreshes but expire on a new acquisition', t => {
