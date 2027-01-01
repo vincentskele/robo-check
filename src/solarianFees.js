@@ -116,6 +116,79 @@ async function auditRpc(method, params) {
   return rpc(method, params);
 }
 
+const ENTANGLER = 'qntmGodpGkrM42mN68VCZHXnKqDCT8rdY23wFcXCLPd';
+
+function entanglerInstruction(tx, name) {
+  const { instructions } = tx.transaction.message;
+  return instructions.filter(i => i.programId === ENTANGLER).length === 1 &&
+    instructions.every(i => i.programId === ENTANGLER ||
+      (i.program === 'spl-token' && ['approve', 'revoke'].includes(i.parsed?.type)) ||
+      i.programId === 'ComputeBudget111111111111111111111111111111') &&
+    tx.meta.logMessages?.includes('Program log: Instruction: ' + name);
+}
+
+function hasOriginalMint(tx, mint, address, amount) {
+  const instructions = tx.transaction.message.instructions || [];
+  return instructions.some(i => i.program === 'spl-token' &&
+    ['mintTo', 'mintToChecked'].includes(i.parsed?.type) &&
+    i.parsed.info.mint === mint && i.parsed.info.account === address &&
+    (i.parsed.info.amount ?? i.parsed.info.tokenAmount?.amount) === amount) &&
+    instructions.every(i => ['spl-token', 'spl-associated-token-account'].includes(i.program) ||
+      (i.program === 'system' && i.parsed?.type === 'createAccount') ||
+      i.programId === 'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s');
+}
+
+// A swap can only establish original ownership when both assets trace to issuance.
+async function originalPair(tx, transfer, escrow, signature) {
+  const { accountKeys: keys } = tx.transaction.message;
+  const legacy = tx.meta.preTokenBalances.find(b => b.owner === transfer.to &&
+    b.uiTokenAmount.decimals === 9 && b.uiTokenAmount.amount === '1000000000');
+  if (!legacy) return false;
+  const { mint, accountIndex } = legacy;
+  const deposit = tx.meta.postTokenBalances.find(b => b.mint === mint && b.owner === transfer.from &&
+    b.uiTokenAmount.amount === '1000000000');
+  if (!deposit || !tx.meta.postTokenBalances.some(b => b.accountIndex === accountIndex &&
+    b.mint === mint && b.uiTokenAmount.amount === '0')) return false;
+  const history = await auditRpc('getSignaturesForAddress', [escrow, { ...finalized, before: signature, limit: 1 }]);
+  if (!history.length) return false;
+  const pair = await auditRpc('getTransaction', [history[0].signature, transactionOptions]);
+  if (!pair?.meta || pair.meta.err || !entanglerInstruction(pair, 'CreateEntangledPair')) return false;
+  const pairKeys = pair.transaction.message.accountKeys;
+  if (!pairKeys.some(k => k.pubkey === mint) || !pairKeys.some(k => k.pubkey === keys[deposit.accountIndex].pubkey)) return false;
+  const initial = pair.meta.preTokenBalances.find(b => b.mint === transfer.mint && b.uiTokenAmount.amount === '1');
+  if (!initial?.owner || !pair.meta.postTokenBalances.some(b => b.mint === transfer.mint &&
+      pairKeys[b.accountIndex].pubkey === escrow && b.uiTokenAmount.amount === '1')) return false;
+  let address = keys[accountIndex].pubkey;
+  let before = signature;
+  for (let remaining = 20; remaining > 0;) {
+    const entries = await auditRpc('getSignaturesForAddress', [address, { ...finalized, before, limit: remaining }]);
+    let moved = false;
+    for (const entry of entries) {
+      remaining--;
+      if (entry.err) continue;
+      const prior = await auditRpc('getTransaction', [entry.signature, transactionOptions]);
+      if (!prior?.meta) throw new Error('Transaction unavailable');
+      const message = prior.transaction.message;
+      const index = message.accountKeys.findIndex(k => k.pubkey === address);
+      const holds = balances => balances.some(b => b.accountIndex === index && b.mint === mint &&
+        b.uiTokenAmount.amount === '1000000000');
+      if (!holds(prior.meta.postTokenBalances) || holds(prior.meta.preTokenBalances)) continue;
+      if (hasOriginalMint(prior, mint, address, '1000000000')) {
+        return { address: pairKeys[initial.accountIndex].pubkey, holder: initial.owner, before: history[0].signature };
+      }
+      const source = prior.meta.preTokenBalances.find(b => b.mint === mint && b.uiTokenAmount.amount === '1000000000');
+      const previous = source && message.accountKeys[source.accountIndex]?.pubkey;
+      if (!previous || !isWalletTransfer(message.instructions, previous, address)) return false;
+      address = previous;
+      before = entry.signature;
+      moved = true;
+      break;
+    }
+    if (!moved) break;
+  }
+  return false;
+}
+
 async function acquisition({ mint, owner }) {
   const accounts = await auditRpc('getTokenAccountsByOwner', [owner, { mint }, { ...finalized, encoding: 'jsonParsed' }]);
   const token = accounts.value.find(item => item.account.data.parsed.info.tokenAmount.amount === '1');
@@ -124,6 +197,7 @@ async function acquisition({ mint, owner }) {
   let holder = owner;
   let before;
   let acquisition;
+  let originalSwap = false;
   // Follow the exact source token account, excluding the transfer we just traced.
   // Bound RPC work even for accounts with long histories.
   let remaining = 30;
@@ -141,6 +215,10 @@ async function acquisition({ mint, owner }) {
       const balance = entries => entries?.find(item => item.accountIndex === index && item.mint === mint)?.uiTokenAmount.amount;
       if (balance(tx.meta.postTokenBalances) !== '1' || balance(tx.meta.preTokenBalances) === '1') continue;
       acquisition ??= signature;
+      if (originalSwap && tx.meta.postTokenBalances.some(b => b.accountIndex === index && b.owner === holder) &&
+          hasOriginalMint(tx, mint, address, '1')) {
+        return { status: 'paid', acquisition };
+      }
       const transfer = identifyTransfer(tx.meta);
       if (transfer?.mint !== mint || transfer.to !== holder) break;
       if (keys.some(key => MARKETPLACE_PROGRAMS.includes(key.pubkey))) {
@@ -148,7 +226,14 @@ async function acquisition({ mint, owner }) {
       }
       const source = tx.meta.preTokenBalances.find(item => item.mint === mint && item.uiTokenAmount.amount === '1');
       const sourceAddress = keys[source.accountIndex]?.pubkey;
-      if (!sourceAddress || !isWalletTransfer(instructions, sourceAddress, address)) break;
+      if (!sourceAddress) break;
+      if (keys.some(key => key.pubkey === ENTANGLER)) {
+        if (originalSwap || !entanglerInstruction(tx, 'Swap')) break;
+        previous = await originalPair(tx, transfer, sourceAddress, signature);
+        originalSwap = true;
+        break;
+      }
+      if (!isWalletTransfer(instructions, sourceAddress, address)) break;
       previous = { address: sourceAddress, holder: transfer.from, before: signature };
       break;
     }

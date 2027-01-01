@@ -99,6 +99,12 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
   };
   t.mock.method(global, 'fetch', async (url, options) => {
     const { method, params } = JSON.parse(options.body);
+    if (method === 'getTransaction' && results.history?.[params[0]]) {
+      return Response.json({ result: results.history[params[0]] });
+    }
+    if (method === 'getSignaturesForAddress' && results.history) {
+      return Response.json({ result: [{ signature: params[0] }] });
+    }
     if (method === 'getTransaction' && params[0] === 'move') return Response.json({ result: results.move });
     if (method === 'getSignaturesForAddress' && params[0] === 'current') {
       return Response.json({ result: [{ signature: 'move' }] });
@@ -155,6 +161,33 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
   results.getTokenAccountsByOwner.value[0].pubkey = 'token';
   tx.transaction.message.accountKeys[1].pubkey = 'other';
   assert.deepEqual(await inspectBatch(db, [holding]), []);
+  assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'review');
+
+  const entangler = 'qntmGodpGkrM42mN68VCZHXnKqDCT8rdY23wFcXCLPd';
+  const legacy = (accountIndex, owner, amount) => ({
+    accountIndex, owner, mint: 'legacy', uiTokenAmount: { amount, decimals: 9 },
+  });
+  const transaction = (keys, instructions, preTokenBalances, postTokenBalances, event) => ({
+    transaction: { message: { accountKeys: keys.map(pubkey => ({ pubkey })), instructions } },
+    meta: { preTokenBalances, postTokenBalances, logMessages: ['Program log: Instruction: ' + event] },
+  });
+  const issue = (address, tokenMint, amount, created) => transaction([address], [
+    { program: 'spl-token', parsed: { type: 'mintTo', info: { account: address, mint: tokenMint, amount } } },
+  ], [], [created]);
+  const escrow = { ...balance('pair'), accountIndex: 1 };
+  results.history = {
+    token: transaction(['token', 'escrow', 'old', 'deposit', entangler], [{ programId: entangler }],
+      [escrow, legacy(2, 'buyer', '1000000000')],
+      [balance('buyer'), legacy(2, 'buyer', '0'), legacy(3, 'pair', '1000000000')], 'Swap'),
+    escrow: transaction(['initial', 'escrow', 'legacy', 'deposit'], [{ programId: entangler }],
+      [balance('issuer')], [escrow], 'CreateEntangledPair'),
+    initial: issue('initial', mint, '1', balance('issuer')),
+    old: issue('old', 'legacy', '1000000000', legacy(0, 'buyer', '1000000000')),
+  };
+  await inspectBatch(db, [holding]);
+  assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'paid');
+  results.history.old.transaction.message.instructions.push(payment('seller', 1000));
+  await inspectBatch(db, [holding]);
   assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'review');
 });
 
