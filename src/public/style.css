@@ -684,3 +684,7 @@ footer p strong {
   padding: 8px;
   font-size: 14px;
 }
+
+#feeLookupStatus { font-size: 11px; line-height: 1.7; text-transform: none; }
+#feeResults .wallet-solarians { margin-top: 12px; }
+#feeResults .solarian-card p { text-transform: none; }

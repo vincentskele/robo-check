@@ -113,7 +113,7 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    function renderWalletSolarians(details, solarians) {
+    function renderWalletSolarians(details, solarians, lookupId) {
         const summary = details.querySelector('summary');
         const content = details.querySelector('.wallet-solarians-content');
         const scanned = Array.isArray(solarians);
@@ -175,13 +175,17 @@ document.addEventListener("DOMContentLoaded", function () {
                 button.onclick = async () => {
                     button.disabled = true;
                     try {
-                        const response = await fetch('/api/account/fees/' + encodeURIComponent(solarian.mint), {
+                        const endpoint = lookupId ? '/api/fees/pay/' : '/api/account/fees/';
+                        const response = await fetch(endpoint + encodeURIComponent(solarian.mint), lookupId ? {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ discordId: lookupId }),
+                        } : {
                             method: 'POST', headers: { Authorization: `Bearer ${accountToken}` },
                         });
                         const result = await response.json();
                         if (!response.ok) throw new Error(result.error);
                         solarian.fees = result;
-                        renderWalletSolarians(details, solarians);
+                        renderWalletSolarians(details, solarians, lookupId);
                     } catch (error) {
                         status.textContent = error.message;
                         button.disabled = false;
@@ -210,6 +214,63 @@ document.addEventListener("DOMContentLoaded", function () {
         }
         content.appendChild(grid);
     }
+
+    const lookup = document.getElementById('feeLookup');
+    const lookupInput = document.getElementById('feeDiscordId');
+    const lookupStatus = document.getElementById('feeLookupStatus');
+    const lookupResults = document.getElementById('feeResults');
+    let lookupTimer;
+    let lookupVersion = 0;
+    let lastResults = '';
+
+    async function checkFees(discordId, version) {
+        try {
+            const response = await fetch('/api/fees/lookup', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ discordId }),
+            });
+            const result = await response.json();
+            if (version !== lookupVersion) return;
+            if (!response.ok) throw new Error(result.error);
+            const snapshot = JSON.stringify(result.wallets);
+            lookupStatus.textContent = 'Pay from a wallet linked to this Discord ID.';
+            if (snapshot !== lastResults) {
+                lastResults = snapshot;
+                const expanded = [...lookupResults.children].map(row => row.open);
+                lookupResults.replaceChildren();
+                result.wallets.forEach((wallet, index) => {
+                    const details = document.createElement('details');
+                    details.className = 'wallet-solarians';
+                    details.open = expanded[index] ?? Boolean(wallet.solarians?.length);
+                    const summary = document.createElement('summary');
+                    const content = document.createElement('div');
+                    content.className = 'wallet-solarians-content';
+                    details.append(summary, content);
+                    renderWalletSolarians(details, wallet.solarians, discordId);
+                    summary.textContent = `Wallet ${index + 1} · ${summary.textContent}`;
+                    lookupResults.appendChild(details);
+                });
+            }
+            lookupTimer = setTimeout(() => checkFees(discordId, version), 15000);
+        } catch (error) {
+            if (version === lookupVersion) lookupStatus.textContent = error.message;
+        }
+    }
+
+    lookup.addEventListener('submit', event => {
+        event.preventDefault();
+        clearTimeout(lookupTimer);
+        lookupResults.replaceChildren();
+        lastResults = '';
+        lookupStatus.textContent = 'Checking fees…';
+        checkFees(lookupInput.value.trim(), ++lookupVersion);
+    });
+    lookupInput.addEventListener('input', () => {
+        ++lookupVersion;
+        clearTimeout(lookupTimer);
+        lookupResults.replaceChildren();
+        lookupStatus.textContent = 'Enter your Discord ID to check fees without signing in.';
+    });
 
     function refreshWalletSolarians(account) {
         const scannedWallets = new Map((account.wallets || []).map(wallet => [wallet.walletAddress, wallet]));

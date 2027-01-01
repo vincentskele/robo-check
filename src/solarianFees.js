@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
@@ -26,6 +27,17 @@ function openFees(filename = file) {
       sale TEXT PRIMARY KEY, mint TEXT, owner TEXT, discord TEXT, amount TEXT, recipient TEXT,
       slot INTEGER, payment TEXT UNIQUE
     );
+    CREATE TABLE IF NOT EXISTS fee_overrides (
+      mint TEXT PRIMARY KEY, owner TEXT, discord TEXT, acquisition TEXT, revision TEXT,
+      status TEXT, amount TEXT, recipient TEXT, actor TEXT, reason TEXT, changed INTEGER
+    );
+    CREATE VIEW IF NOT EXISTS effective_fees AS
+      SELECT a.mint, a.owner, a.sale, a.status, a.amount, a.recipient
+      FROM audits a WHERE NOT EXISTS (
+        SELECT 1 FROM fee_overrides o WHERE o.mint = a.mint AND o.owner = a.owner
+      )
+      UNION ALL
+      SELECT mint, owner, revision, status, amount, recipient FROM fee_overrides;
   `);
   return db;
 }
@@ -45,7 +57,7 @@ function holdings(accounts) {
 }
 
 function feeFor(db, discord, owner, mint) {
-  const row = db.prepare(`SELECT a.*, r.payment, r.discord, r.amount AS quotedAmount, r.recipient AS quotedRecipient FROM audits a
+  const row = db.prepare(`SELECT a.*, r.payment, r.discord, r.amount AS quotedAmount, r.recipient AS quotedRecipient FROM effective_fees a
     LEFT JOIN requests r ON a.sale = r.sale WHERE a.mint = ? AND a.owner = ?`).get(mint, owner);
   if (!row) return { status: 'checking' };
   if (row.payment || row.status === 'paid') return { status: 'paid' };
@@ -99,9 +111,9 @@ async function acquisition({ mint, owner }) {
     const balance = entries => entries?.find(item => item.accountIndex === index && item.mint === mint)?.uiTokenAmount.amount;
     if (balance(tx.meta.postTokenBalances) !== '1' || balance(tx.meta.preTokenBalances) === '1') continue;
     const transfer = identifyTransfer(tx.meta);
-    if (transfer?.mint !== mint || transfer.to !== owner) return { status: 'review' };
+    if (transfer?.mint !== mint || transfer.to !== owner) return { status: 'review', sale: signature };
     const keys = tx.transaction.message.accountKeys;
-    if (!keys.some(key => MARKETPLACE_PROGRAMS.includes(key.pubkey))) return { status: 'review' };
+    if (!keys.some(key => MARKETPLACE_PROGRAMS.includes(key.pubkey))) return { status: 'review', sale: signature };
     return { signature, transfer, tx };
   }
   return { status: 'review' };
@@ -132,7 +144,7 @@ async function inspectBatch(db, items) {
       if (!decoded.has(signature)) throw new Error('Marketplace decoder unavailable');
       const sales = decoded.get(signature)?.filter(event => event.type === 'sale');
       if (sales?.length !== 1 || sales[0].mint !== item.mint || sales[0].buyer !== item.owner) {
-        saveAudit(db, item, { status: 'review' });
+        saveAudit(db, item, { status: 'review', sale: signature });
         continue;
       }
       const sale = sales[0];
@@ -140,7 +152,9 @@ async function inspectBatch(db, items) {
       const price = BigInt(sale.price);
       const marketplace = sale.creatorFee === undefined ? null : { price, fee: BigInt(sale.creatorFee) };
       const audit = assessRoyalty(tx, asset, { ...transfer, from: sale.seller }, price, marketplace);
-      saveAudit(db, item, { sale: signature, ...quote(audit) });
+      const result = quote(audit);
+      if (result.status === 'paid') result.amount = audit.netCreditLamports;
+      saveAudit(db, item, { sale: signature, ...result });
     } catch {
       failed.push(item);
     }
@@ -149,9 +163,55 @@ async function inspectBatch(db, items) {
 }
 
 function saveAudit(db, holding, audit) {
+  db.prepare(`DELETE FROM fee_overrides WHERE mint = ? AND
+    (owner != ? OR discord != ? OR (acquisition IS NOT NULL AND ? IS NOT NULL AND acquisition != ?))`)
+    .run(holding.mint, holding.owner, holding.discord, audit.sale || null, audit.sale || null);
+  if (audit.sale) {
+    db.prepare('UPDATE fee_overrides SET acquisition = ? WHERE mint = ? AND acquisition IS NULL')
+      .run(audit.sale, holding.mint);
+  }
   db.prepare('INSERT OR REPLACE INTO audits VALUES (?, ?, ?, ?, ?, ?, ?)').run(
     holding.mint, holding.owner, audit.sale || null, audit.status, audit.amount || null, audit.recipient || null, Date.now()
   );
+}
+
+function adminFee(db, holding) {
+  const { mint, owner, discord } = holding;
+  const fee = feeFor(db, discord, owner, mint);
+  const audit = db.prepare('SELECT sale, status, amount, checked FROM audits WHERE mint = ? AND owner = ?').get(mint, owner);
+  const manual = db.prepare('SELECT revision, actor, reason, changed, amount FROM fee_overrides WHERE mint = ? AND owner = ?').get(mint, owner);
+  const receipt = db.prepare('SELECT payment, amount FROM requests WHERE sale = ?').get(manual?.revision || audit?.sale || '');
+  return {
+    ...fee, amount: fee.amount || receipt?.amount || (manual ? manual.amount : audit?.amount) || null,
+    sale: audit?.sale || null, payment: receipt?.payment || null,
+    automatic: audit?.status || 'checking', manual: manual || null,
+    version: JSON.stringify([owner, audit?.sale, manual?.revision, fee.status, fee.amount, receipt?.payment]),
+  };
+}
+
+function setFee(db, holding, { status, amount, reason, version }, actor) {
+  const { mint, owner, discord } = holding;
+  const current = adminFee(db, holding);
+  if (current.version !== version) throw new Error('Fee details changed. Reload and try again.');
+  if (!['paid', 'unpaid', 'review', 'automatic'].includes(status)) throw new Error('Invalid fee status.');
+  if (typeof reason !== 'string' || !reason.trim() || reason.length > 300) throw new Error('Enter a reason of up to 300 characters.');
+  if (status === 'automatic') {
+    db.prepare('DELETE FROM fee_overrides WHERE mint = ? AND owner = ?').run(mint, owner);
+  } else {
+    let recipient = null;
+    if (status === 'unpaid' || (status === 'paid' && amount)) {
+      if (!/^[1-9]\d{0,15}$/.test(amount) || !Number.isSafeInteger(Number(amount))) throw new Error('Enter a positive SOL amount.');
+    }
+    if (status === 'unpaid') {
+      recipient = process.env.ROYALTIES_WALLET?.trim() || current.recipient;
+      if (!recipient || recipient === owner) throw new Error('Check the royalty wallet configuration.');
+      recipient = new PublicKey(recipient).toBase58();
+    }
+    db.prepare('INSERT OR REPLACE INTO fee_overrides VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(mint, owner, discord, current.sale, randomUUID(), status, ['unpaid', 'paid'].includes(status) ? amount ?? null : null,
+        recipient, actor, reason.trim(), Date.now());
+  }
+  return adminFee(db, holding);
 }
 
 function requestPayment(db, holding, slot) {
@@ -160,7 +220,7 @@ function requestPayment(db, holding, slot) {
   const fee = feeFor(db, discord, owner, mint);
   if (fee.status !== 'unpaid') return fee;
   db.prepare(`INSERT INTO requests SELECT sale, mint, owner, ?, amount, recipient, ?, NULL
-    FROM audits WHERE mint = ? AND owner = ? AND status = 'unpaid'
+    FROM effective_fees WHERE mint = ? AND owner = ? AND status = 'unpaid'
     ON CONFLICT(sale) DO UPDATE SET discord = excluded.discord, slot = excluded.slot
     WHERE requests.payment IS NULL AND requests.discord != excluded.discord`).run(discord, slot, mint, owner);
   return feeFor(db, discord, owner, mint);
@@ -173,7 +233,7 @@ function matchPayment(db, accounts, signature, tx) {
     if (instruction.program !== 'system' || instruction.parsed?.type !== 'transfer') continue;
     const { source, destination, lamports } = instruction.parsed.info;
     if (source === destination || !Number.isSafeInteger(lamports) || !message.accountKeys.some(key => key.signer && key.pubkey === source)) continue;
-    const requests = db.prepare(`SELECT r.* FROM requests r JOIN audits a ON a.sale = r.sale
+    const requests = db.prepare(`SELECT r.* FROM requests r JOIN effective_fees a ON a.sale = r.sale
       WHERE r.payment IS NULL AND r.slot < ? AND r.amount = ? AND r.recipient = ?
       AND a.status = 'unpaid' AND a.amount = r.amount AND a.recipient = r.recipient
       ORDER BY r.slot, r.sale`).all(tx.slot, String(lamports), destination);
@@ -190,7 +250,7 @@ function matchPayment(db, accounts, signature, tx) {
 
 async function watchPayments(db, cursors) {
   const pending = db.prepare(`SELECT r.recipient, min(r.slot) AS slot FROM requests r
-    JOIN audits a ON a.sale = r.sale AND a.amount = r.amount AND a.recipient = r.recipient
+    JOIN effective_fees a ON a.sale = r.sale AND a.amount = r.amount AND a.recipient = r.recipient
     WHERE r.payment IS NULL AND a.status = 'unpaid' GROUP BY r.recipient`).all();
   for (const recipient of cursors.keys()) {
     if (!pending.some(item => item.recipient === recipient)) cursors.delete(recipient);
@@ -246,4 +306,4 @@ function startFees(db) {
   run();
 }
 
-module.exports = { inspectBatch, file, openFees, holdings, feeFor, eligibleMints, quote, saveAudit, requestPayment, matchPayment, startFees, rpc };
+module.exports = { adminFee, setFee, inspectBatch, file, openFees, holdings, feeFor, eligibleMints, quote, saveAudit, requestPayment, matchPayment, startFees, rpc };

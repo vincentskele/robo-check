@@ -112,7 +112,7 @@ test('admin routes require authorization and support Discord login, overview, an
     for await (const chunk of req) chunks.push(chunk);
     const request = JSON.parse(Buffer.concat(chunks));
     calls++;
-    const result = request.method === 'getTransaction' ? sale() : request.method === 'getAsset' ? asset : null;
+    const result = request.method === 'getSlot' ? 100 : request.method === 'getTransaction' ? sale() : request.method === 'getAsset' ? asset : null;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
   });
@@ -149,7 +149,7 @@ test('admin routes require authorization and support Discord login, overview, an
   const child = spawn(process.execPath, ['--experimental-sqlite', '--require', preload, 'src/server.js'], {
     cwd: path.resolve(__dirname, '..'), env: { ...process.env, PORT: String(port), BASE_URL: base, TOKEN: 'test-bot-token',
       DISCORD_ACCOUNT_TOKEN_SECRET: secret, DISCORD_CLIENT_ID: adminId, DISCORD_CLIENT_SECRET: 'test-client-secret',
-      ADMIN_DISCORD_IDS: adminId, GUILD_ID: guildId, ROBO_CHECK_DATA_DIR: dir, SOLANA_RPC_URL: `http://127.0.0.1:${rpc.address().port}`, SOLARIAN_MARKETPLACE_FEED_ENABLED: 'false' },
+      ADMIN_DISCORD_IDS: adminId, GUILD_ID: guildId, ROBO_CHECK_DATA_DIR: dir, SOLANA_RPC_URL: `http://127.0.0.1:${rpc.address().port}`, ROYALTIES_WALLET: creator, SOLARIAN_MARKETPLACE_FEED_ENABLED: 'false' },
     stdio: 'ignore',
   });
   const tokenFor = id => {
@@ -225,6 +225,39 @@ test('admin routes require authorization and support Discord login, overview, an
     assert.equal(checked.status, 200);
     assert.equal((await checked.json()).status, 'meets_target');
     assert.equal(calls, 2);
+    write('wallet-holdings.json', [{ discordId: adminId, wallets: [{
+      walletAddress: buyer, verifiedAt: now, solarians: [{ mint, name: 'Solarian', privateField: buyer }],
+    }] }]);
+    const feesUrl = base + '/api/admin/fees/' + adminId;
+    const json = { 'Content-Type': 'application/json' };
+    const lookup = () => fetch(base + '/api/fees/lookup', {
+      method: 'POST', headers: json, body: JSON.stringify({ discordId: adminId }),
+    }).then(r => r.json());
+    const pay = () => fetch(base + '/api/fees/pay/' + mint, {
+      method: 'POST', headers: json, body: JSON.stringify({ discordId: adminId }),
+    });
+    const edit = (auth, body) => fetch(feesUrl + '/' + mint, {
+      method: 'PUT', headers: { ...auth, ...json }, body: JSON.stringify(body),
+    });
+    assert.equal((await fetch(feesUrl)).status, 401);
+    assert.equal((await edit({}, { status: 'paid' })).status, 401);
+    assert.equal((await edit({ Authorization: 'Bearer ' + tokenFor(memberId) }, { status: 'paid' })).status, 403);
+    assert.equal((await pay()).status, 409);
+    const list = await lookup();
+    assert.equal(JSON.stringify(list).includes(buyer), false);
+    assert.equal(list.wallets[0].solarians[0].fees.status, 'checking');
+    const detail = await (await fetch(feesUrl, { headers })).json();
+    const version = detail.wallets[0].solarians[0].fees.version;
+    const change = { version, status: 'unpaid', amount: '0.025', reason: 'Reviewed sale' };
+    assert.equal((await edit(headers, { ...change, reason: '' })).status, 400);
+    assert.equal((await edit(headers, change)).status, 200);
+    assert.equal((await edit(headers, { ...change, status: 'paid' })).status, 400);
+    assert.deepEqual(await (await pay()).json(), { status: 'pending', amount: '25000000', recipient: creator });
+    assert.equal((await lookup()).wallets[0].solarians[0].fees.status, 'pending');
+    const pending = await (await fetch(feesUrl, { headers })).json();
+    assert.equal((await edit(headers, { ...change, status: 'paid', version: pending.wallets[0].solarians[0].fees.version })).status, 200);
+    assert.deepEqual((await lookup()).wallets[0].solarians[0].fees, { status: 'paid' });
+    assert.equal((await pay()).status, 409);
     const settingsUrl = base + '/api/admin/settings';
     const operationsUrl = base + '/api/admin/operations';
     assert.equal((await fetch(settingsUrl)).status, 401);

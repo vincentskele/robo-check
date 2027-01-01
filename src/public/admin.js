@@ -42,6 +42,8 @@ function showLogin(message) {
   $('logout').hidden = true;
   users = [];
   $('userRows').replaceChildren();
+  $('feeDialog').close();
+  $('feeRows').replaceChildren();
   $('pendingRows').replaceChildren();
   $('royaltyResult').replaceChildren();
   $('featureList').replaceChildren();
@@ -186,7 +188,11 @@ function renderUsers() {
         actionButton('Unlink', { type: 'unlinkWallet', discordId: user.discordId, walletAddress: wallet.walletAddress, linkedAt: wallet.linkedAt }, 'Unlink this wallet from the Discord account?'));
       wallets.append(item);
     }
-    row.append(identity, wallets, element('td', number(user.tokenCount)), element('td', date(latestVerification(user))));
+    const tokens = element('td', number(user.tokenCount));
+    const fees = element('button', 'View fees', 'secondary');
+    fees.onclick = () => showFees(user.discordId);
+    tokens.append(fees);
+    row.append(identity, wallets, tokens, element('td', date(latestVerification(user))));
     return row;
   });
   $('userRows').replaceChildren(...(rows.length ? rows : [emptyRow(4, 'No matching accounts.')]));
@@ -194,6 +200,98 @@ function renderUsers() {
   $('prev').disabled = page === 0;
   $('next').disabled = start + pageSize >= filtered.length;
 }
+
+const feeLabels = {
+  paid: 'Paid', unpaid: 'Unpaid', review: 'Needs review', checking: 'Checking', pending: 'Awaiting payment',
+};
+
+function feeEditor(discord, token) {
+  const fee = token.fees;
+  const row = element('article', undefined, 'fee-row');
+  const heading = element('div', undefined, 'section-title');
+  heading.append(element('strong', token.name || 'Solarian'), element('span', feeLabels[fee.status], 'badge ' + (fee.status === 'paid' ? 'ok' : 'warn')));
+  row.append(heading, addressLink(token.mint));
+  const origin = fee.manual ? `Manual · ${fee.manual.reason} · ${date(fee.manual.changed)}` : 'Automatic';
+  row.append(element('p', origin, 'muted'));
+  if (fee.amount) row.append(element('p', `${fee.status === 'paid' ? 'Recorded amount' : 'Balance'} · ${sol(fee.amount)}`));
+  if (fee.sale) row.append(element('small', 'Acquisition'), addressLink(fee.sale, 'tx'));
+  if (fee.payment) row.append(element('small', 'Payment'), addressLink(fee.payment, 'tx'));
+
+  const editor = element('details');
+  const form = element('form');
+  const select = element('select');
+  for (const [value, label] of Object.entries({ paid: 'Mark paid', unpaid: 'Set unpaid balance', review: 'Needs review', automatic: 'Use automatic status' })) {
+    const option = element('option', label);
+    option.value = value;
+    select.append(option);
+  }
+  const amountLabel = element('label');
+  const amountCaption = element('span');
+  const amount = element('input');
+  amount.inputMode = 'decimal';
+  amountLabel.append(amountCaption, amount);
+  select.onchange = () => {
+    amountLabel.hidden = !['paid', 'unpaid'].includes(select.value);
+    amount.required = select.value === 'unpaid';
+    amountCaption.textContent = amount.required ? 'Amount due in SOL' : 'Amount paid in SOL (optional)';
+    amount.value = fee.amount && (amount.required || fee.status === 'paid') ? sol(fee.amount).replace(' SOL', '') : '';
+  };
+  select.onchange();
+  const reason = element('input');
+  reason.required = true;
+  reason.maxLength = 300;
+  const reasonLabel = element('label', 'Reason for change');
+  reasonLabel.append(reason);
+  const submit = element('button', 'Save fee status');
+  const feedback = element('p');
+  feedback.setAttribute('role', 'status');
+  const statusLabel = element('label', 'Fee status');
+  statusLabel.append(select);
+  form.append(statusLabel, amountLabel, reasonLabel, submit, feedback);
+  editor.append(element('summary', 'Edit fees'), form);
+  row.append(editor);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const result = await request(`/api/admin/fees/${discord}/${encodeURIComponent(token.mint)}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: select.value, amount: amount.value, reason: reason.value, version: fee.version }),
+      });
+      row.replaceWith(feeEditor(discord, { ...token, fees: result }));
+      $('feeFeedback').textContent = 'Fee status saved. Discord roles update automatically.';
+      void loadOperations();
+    } catch (error) {
+      feedback.textContent = error.message;
+      submit.disabled = false;
+    }
+  };
+  return row;
+}
+
+async function showFees(discord) {
+  const dialog = $('feeDialog');
+  $('feeHeading').textContent = `Solarian fees · ${discord}`;
+  $('feeFeedback').textContent = 'Loading fees…';
+  $('feeRows').replaceChildren();
+  dialog.showModal();
+  try {
+    const data = await request('/api/admin/fees/' + discord);
+    if (!dialog.open || !$('feeHeading').textContent.endsWith(discord)) return;
+    $('feeFeedback').textContent = '';
+    for (const wallet of data.wallets) {
+      const section = element('section');
+      section.append(addressLink(wallet.walletAddress));
+      if (!wallet.solarians?.length) section.append(element('p', wallet.solarians ? 'No Solarians' : 'Waiting for wallet scan'));
+      for (const token of wallet.solarians || []) section.append(feeEditor(discord, token));
+      $('feeRows').append(section);
+    }
+  } catch (error) {
+    $('feeFeedback').textContent = error.message;
+  }
+}
+
+$('closeFees').onclick = () => $('feeDialog').close();
 
 function renderOverview(data, refreshFeatures = true) {
   signedIn = true;

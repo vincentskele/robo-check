@@ -671,18 +671,73 @@ app.post('/payment-request', (req, res) => {
     }
 });
 
-app.post('/api/account/fees/:mint', requireDiscordAccountAuth, async (req, res) => {
+function feeAccount(discord) {
+    if (!/^\d{17,20}$/.test(discord) || !getAccountByDiscordId(discord)) return null;
+    return buildAccountResponse(discord);
+}
+
+app.post('/api/fees/lookup', (req, res) => {
+    const account = feeAccount(String(req.body?.discordId || '').trim());
+    if (!account) return res.status(404).json({ error: 'No linked wallets found for that Discord ID.' });
+    res.json({ wallets: account.wallets.map(wallet => ({
+        solarians: wallet.solarians?.map(({ mint, name, image, title, fees }) => ({ mint, name, image, title, fees })) ?? null,
+    })) });
+});
+
+async function startPayment(req, res) {
     try {
-        const discord = req.accountAuth.discordId;
-        const slot = await fees.rpc('getSlot', [{ commitment: 'finalized' }]);
+        const discord = req.accountAuth?.discordId || String(req.body?.discordId || '').trim();
+        if (!/^\d{17,20}$/.test(discord)) return res.status(400).json({ error: 'Enter a valid Discord ID.' });
         const accounts = buildVerifiedAccountIndex(readVerifiedEntries());
         const holding = fees.holdings(accounts).find(item => item.discord === discord && item.mint === req.params.mint);
         if (!holding) return res.status(404).json({ error: 'Solarian unavailable.' });
-        const fee = fees.requestPayment(feeDb, holding, slot);
+        const current = fees.feeFor(feeDb, discord, holding.owner, holding.mint);
+        if (current.status === 'pending') return res.json(current);
+        if (current.status !== 'unpaid') return res.status(409).json({ error: 'Refresh your wallet to see the current fee status.' });
+        const slot = await fees.rpc('getSlot', [{ commitment: 'finalized' }]);
+        const latest = fees.holdings(buildVerifiedAccountIndex(readVerifiedEntries())).find(item =>
+            item.discord === discord && item.mint === holding.mint && item.owner === holding.owner);
+        if (!latest) return res.status(409).json({ error: 'Wallet holdings changed. Check again.' });
+        const fee = fees.requestPayment(feeDb, latest, slot);
         if (fee.status !== 'pending') return res.status(409).json({ error: 'Refresh your wallet to see the current fee status.' });
         res.json(fee);
     } catch {
         res.status(503).json({ error: 'Unable to start payment. Try again later.' });
+    }
+}
+
+app.post('/api/fees/pay/:mint', startPayment);
+app.post('/api/account/fees/:mint', requireDiscordAccountAuth, startPayment);
+
+app.get('/api/admin/fees/:discordId', requireAdmin, (req, res) => {
+    const discord = req.params.discordId;
+    const account = feeAccount(discord);
+    if (!account) return res.status(404).json({ error: 'Account unavailable.' });
+    res.json({ wallets: account.wallets.map(wallet => ({
+        walletAddress: wallet.walletAddress,
+        solarians: wallet.solarians?.map(token => ({
+            ...token, fees: fees.adminFee(feeDb, { discord, owner: wallet.walletAddress, mint: token.mint }),
+        })) ?? null,
+    })) });
+});
+
+app.put('/api/admin/fees/:discordId/:mint', requireAdmin, adminWrite, (req, res) => {
+    const { discordId: discord, mint } = req.params;
+    const holding = fees.holdings(buildVerifiedAccountIndex(readVerifiedEntries())).find(item =>
+        item.discord === discord && item.mint === mint);
+    if (!holding) return res.status(404).json({ error: 'Solarian unavailable for this account.' });
+    const actor = req.accountAuth.discordId;
+    try {
+        const before = fees.adminFee(feeDb, holding);
+        const amount = ['unpaid', 'paid'].includes(req.body.status) ? parseSalePrice(req.body.amount)?.toString() ?? null : null;
+        const fee = fees.setFee(feeDb, holding, { ...req.body, amount }, actor);
+        recordAudit(actor, 'Solarian fees changed', {
+            discordId: discord, mint, previous: before.status, status: req.body.status,
+            amount, reason: req.body.reason.trim(),
+        });
+        res.json(fee);
+    } catch (error) {
+        res.status(400).json({ error: error.message });
     }
 });
 

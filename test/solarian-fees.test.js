@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { inspectBatch, openFees, quote, saveAudit, feeFor, requestPayment, matchPayment } = require('../src/solarianFees');
+const { adminFee, setFee, inspectBatch, openFees, quote, saveAudit, feeFor, requestPayment, matchPayment } = require('../src/solarianFees');
 
 test('royalty quotes collect only the shortfall and reject ambiguous recipients', () => {
   const address = 'So11111111111111111111111111111111111111112';
@@ -107,4 +107,26 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
   tx.transaction.message.accountKeys[1].pubkey = 'other';
   assert.deepEqual(await inspectBatch(db, [holding]), []);
   assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'review');
+});
+
+test('manual fee corrections survive refreshes but expire on a new acquisition', t => {
+  const db = openFees(':memory:');
+  t.after(() => db.close());
+  const holding = { mint: 'mint', owner: 'wallet', discord: 'user' };
+  const audit = { status: 'review', sale: 'first' };
+  saveAudit(db, holding, audit);
+  const edit = status => setFee(db, holding, {
+    status, reason: 'Verified receipt', version: adminFee(db, holding).version,
+  }, 'admin');
+  assert.equal(edit('paid').status, 'paid');
+  saveAudit(db, holding, audit);
+  assert.equal(adminFee(db, holding).status, 'paid');
+  assert.equal(edit('automatic').status, 'review');
+  edit('paid');
+  saveAudit(db, holding, { ...audit, sale: 'second' });
+  assert.equal(adminFee(db, holding).status, 'review');
+  edit('paid');
+  saveAudit(db, { ...holding, owner: 'another' }, audit);
+  assert.equal(feeFor(db, 'user', 'another', 'mint').status, 'review');
+  assert.equal(adminFee(db, holding).status, 'checking');
 });
