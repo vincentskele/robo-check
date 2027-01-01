@@ -71,6 +71,38 @@ function buildMarketplaceMessage(event, metadata = {}, audit, linkedAccounts = n
   };
 }
 
+async function attachSaleArtwork(message) {
+  const embed = message.embeds[0];
+  const url = embed.image?.url;
+  if (!url || !/^https:\/\/arweave\.net\/[\w-]{43}$/i.test(url)) return;
+
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const extension = {
+      'image/gif': 'gif',
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/webp': 'webp',
+    }[response.headers.get('content-type')?.split(';')[0]];
+    if (!extension) return;
+
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > 10 * 1024 * 1024) return;
+      chunks.push(chunk);
+    }
+    if (!size) return;
+    const name = `solarian.${extension}`;
+    message.files = [{ attachment: Buffer.concat(chunks), name }];
+    embed.image.url = `attachment://${name}`;
+  } catch (error) {
+    console.warn('⚠️ Using the original sale artwork URL:', error.message);
+  }
+}
+
 async function auditMarketplaceSale(rpcUrl, event) {
   const options = { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 };
   let transaction = await rpcCall(rpcUrl, 'getTransaction', [event.signature, options]);
@@ -324,8 +356,12 @@ async function createMarketplaceWorkers(client) {
       try { audit = await auditMarketplaceSale(rpcUrl, event); }
       catch { console.warn('⚠️ Marketplace royalty evidence unavailable for this sale.'); }
     }
+    const message = buildMarketplaceMessage(event, readMetadata(event.mint), audit, linked);
+    if (event.type === 'sale' && channels.sale.permissionsFor(client.user)?.has(PermissionFlagsBits.AttachFiles)) {
+      await attachSaleArtwork(message);
+    }
     if (!marketplaceEventEnabled(event)) return false;
-    await channels[event.type].send(buildMarketplaceMessage(event, readMetadata(event.mint), audit, linked));
+    await channels[event.type].send(message);
     console.log(`✅ Posted Solarian ${event.type} to Discord (${event.marketplace}).`);
   });
   const inbox = new MarketplaceInbox(path.join(dataDir, 'marketplace-inbox.json'));
