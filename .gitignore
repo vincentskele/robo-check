@@ -18,3 +18,4 @@ src/data/.*.tmp
 src/data/admin-settings.json
 src/data/listener-status.json
 src/data/bot-status.json
+src/data/solarian-fees.sqlite*

@@ -69,7 +69,7 @@ test('payment requests require the matching Discord account or bot signature', a
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-check-data-'));
   const botToken = 'test-bot-token';
   const accountSecret = 'test-account-secret';
-  const child = spawn(process.execPath, ['src/server.js'], {
+  const child = spawn(process.execPath, ['--experimental-sqlite', 'src/server.js'], {
     cwd: path.resolve(__dirname, '..'),
     env: {
       ...process.env,
@@ -211,7 +211,7 @@ test('payment requests require the matching Discord account or bot signature', a
       ],
     }]);
     const accountWallets = await getAccount();
-    assert.deepEqual(accountWallets.get(walletAddresses[0]), [solarian]);
+    assert.deepEqual(accountWallets.get(walletAddresses[0]), [{ ...solarian, fees: { status: 'checking' } }]);
     assert.deepEqual(accountWallets.get(walletAddresses[1]), []);
     assert.equal(accountWallets.get(walletAddresses[2]), null, 'ignore results from a previous link');
 

@@ -156,7 +156,57 @@ document.addEventListener("DOMContentLoaded", function () {
                 title.textContent = solarian.title;
                 token.appendChild(title);
             }
-            grid.appendChild(token);
+            const card = document.createElement('div');
+            card.className = 'solarian-card';
+            card.appendChild(token);
+            const status = document.createElement('span');
+            status.className = 'fee-status';
+            status.setAttribute('role', 'status');
+            const fee = solarian.fees;
+            status.textContent = ({
+                paid: 'Fees paid', unpaid: 'Fees unpaid', checking: 'Checking fees…',
+                review: 'Fees need review', pending: 'Awaiting payment',
+            })[fee?.status] || 'Checking fees…';
+            card.appendChild(status);
+            if (fee?.status === 'unpaid') {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.textContent = 'Pay fees';
+                button.onclick = async () => {
+                    button.disabled = true;
+                    try {
+                        const response = await fetch('/api/account/fees/' + encodeURIComponent(solarian.mint), {
+                            method: 'POST', headers: { Authorization: `Bearer ${accountToken}` },
+                        });
+                        const result = await response.json();
+                        if (!response.ok) throw new Error(result.error);
+                        solarian.fees = result;
+                        renderWalletSolarians(details, solarians);
+                    } catch (error) {
+                        status.textContent = error.message;
+                        button.disabled = false;
+                    }
+                };
+                card.appendChild(button);
+            } else if (fee?.status === 'pending') {
+                const digits = fee.amount.padStart(10, '0');
+                const amount = (digits.slice(0, -9) + '.' + digits.slice(-9)).replace(/\.?0+$/, '');
+                const instructions = document.createElement('p');
+                instructions.textContent = `Send exactly ${amount} SOL from any linked wallet to ${fee.recipient}. Roles update automatically after confirmation.`;
+                const copy = document.createElement('button');
+                copy.type = 'button';
+                copy.textContent = 'Copy address';
+                copy.onclick = async () => {
+                    try {
+                        await navigator.clipboard.writeText(fee.recipient);
+                        copy.textContent = 'Copied';
+                    } catch {
+                        copy.textContent = 'Select address above';
+                    }
+                };
+                card.append(instructions, copy);
+            }
+            grid.appendChild(card);
         }
         content.appendChild(grid);
     }
@@ -580,7 +630,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (request === activeVerification) activeVerification = null;
                 if (linked) {
                     setResult(`<p>✓ Wallet linked successfully.</p><p class="solana-address">${escapeHtml(request.walletAddress)}</p>`);
-                    if (showDialog) showVerificationStatus('success', 'Wallet linked!', 'Your wallet is now linked to your Discord account. Discord roles will update automatically.',
+                    if (showDialog) showVerificationStatus('success', 'Wallet linked!', 'Your wallet is now linked to your Discord account. Discord roles update automatically for Solarians with paid fees.',
                         `<p class="solana-address">${escapeHtml(request.walletAddress)}</p>`);
                 } else {
                     setResult('<p>Verification expired. Generate a new verification to try again.</p>');

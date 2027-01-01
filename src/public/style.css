@@ -664,3 +664,23 @@ footer p {
 footer p strong {
   color: var(--accent);
 }
+
+.solarian-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.solarian-card p {
+  margin: 0;
+  line-height: 1.5;
+  user-select: text;
+}
+
+.solarian-card button {
+  padding: 8px;
+  font-size: 14px;
+}

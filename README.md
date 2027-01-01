@@ -31,7 +31,9 @@ The Settings section lets administrators select channels and managed Discord rol
 
 Service health shows the worker reports and RPC connectivity. Administrators can request a full scan, role reconciliation, or individual wallet check, unlink a wallet, and cancel a pending verification. The dashboard shows the latest 100 administrator actions (up to 1,000 stored) and recent marketplace delivery status. Back up `admin-settings.json` with the runtime data to preserve these settings, queued operations, and the audit history.
 
-The royalty audit accepts a finalized Solana transaction signature. Recognized Tensor sales use the decoded sale amount and creator fee automatically. Supply the sale price for other marketplaces to compare native SOL payments with the mint's current royalty settings. The checker reports ambiguous transfers for manual review and leaves holder eligibility decisions independent of royalty evidence.
+The royalty audit accepts a finalized Solana transaction signature. Recognized Tensor sales use the decoded sale amount and creator fee automatically. Supply the sale price for other marketplaces to compare native SOL payments with the mint's current royalty settings. The checker reports ambiguous transfers for manual review.
+
+The wallet view checks the latest incoming transfer to the current token account using finalized Solana data and the Helius marketplace decoder. Recognized single-Solarian SOL sales qualify when the full royalty is verified. Unsupported or ambiguous transfers require review. Pay fees creates a request for the remaining royalty in lamports. Set `ROYALTIES_WALLET` to override the sole positive-share creator address. A finalized, exact native SOL transfer signed by a linked wallet after the request settles one sale. Identical requests settle oldest first. The bot requires at least one qualifying Solarian for verified and holder roles and uses only qualifying tokens for title roles. Back up `solarian-fees.sqlite` with runtime data. The initial audit runs in batches, and subsequent checks refresh cached results hourly.
 
 ## Marketplace announcements
 

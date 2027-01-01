@@ -1,4 +1,5 @@
 require('dotenv').config(); // Load environment variables
+const fees = require('./solarianFees');
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
@@ -160,6 +161,8 @@ function getHolderByDiscordId(discordId) {
     return readHolders().find((entry) => normalizeDiscordId(entry?.discordId) === normalizedDiscordId) || null;
 }
 
+const feeDb = fees.openFees();
+
 function buildAccountResponse(discordId) {
     const normalizedDiscordId = normalizeDiscordId(discordId);
     const account = getAccountByDiscordId(normalizedDiscordId, readVerifiedEntries());
@@ -175,7 +178,9 @@ function buildAccountResponse(discordId) {
         primaryWalletAddress: account?.primaryWalletAddress || holder?.walletAddress || null,
         wallets: wallets.map(wallet => {
             const scanned = scannedWallets.find(entry => entry.walletAddress === wallet.walletAddress && entry.verifiedAt === wallet.verifiedAt);
-            return { ...wallet, solarians: Array.isArray(scanned?.solarians) ? scanned.solarians : null };
+            return { ...wallet, solarians: Array.isArray(scanned?.solarians) ? scanned.solarians.map(token => ({
+                ...token, fees: fees.feeFor(feeDb, normalizedDiscordId, wallet.walletAddress, token.mint),
+            })) : null };
         }),
         holderTokens: Array.isArray(holder?.tokens) ? holder.tokens.length : 0,
     };
@@ -666,6 +671,21 @@ app.post('/payment-request', (req, res) => {
     }
 });
 
+app.post('/api/account/fees/:mint', requireDiscordAccountAuth, async (req, res) => {
+    try {
+        const discord = req.accountAuth.discordId;
+        const slot = await fees.rpc('getSlot', [{ commitment: 'finalized' }]);
+        const accounts = buildVerifiedAccountIndex(readVerifiedEntries());
+        const holding = fees.holdings(accounts).find(item => item.discord === discord && item.mint === req.params.mint);
+        if (!holding) return res.status(404).json({ error: 'Solarian unavailable.' });
+        const fee = fees.requestPayment(feeDb, holding, slot);
+        if (fee.status !== 'pending') return res.status(409).json({ error: 'Refresh your wallet to see the current fee status.' });
+        res.json(fee);
+    } catch {
+        res.status(503).json({ error: 'Unable to start payment. Try again later.' });
+    }
+});
+
 app.get('/api/account', requireDiscordAccountAuth, (req, res) => {
     try {
         return res.json(buildAccountResponse(req.accountAuth.discordId));
@@ -722,5 +742,6 @@ app.delete('/api/account/wallet/:walletAddress', requireDiscordAccountAuth, (req
 
 // ✅ Start the Server
 app.listen(PORT, () => {
+    fees.startFees(feeDb);
     console.log(`🚀 Server running on http://localhost:${PORT}`);
 });

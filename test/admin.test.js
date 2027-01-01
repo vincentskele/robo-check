@@ -146,7 +146,7 @@ test('admin routes require authorization and support Discord login, overview, an
   };
   fs.writeFileSync(preload, `const original=global.fetch; const responses=${JSON.stringify(mockDiscord)}; global.fetch=(url,opts)=>{if(String(url)==='https://discord.com/api/oauth2/token')return Promise.resolve(Response.json({access_token:'mock'}));if(String(url)==='https://discord.com/api/users/@me')return Promise.resolve(Response.json({id:'${adminId}'}));const prefix='https://discord.com/api/v10/';if(String(url).startsWith(prefix))return Promise.resolve(Response.json(responses[String(url).slice(prefix.length)] || {}, {status:responses[String(url).slice(prefix.length)] ? 200:404}));return original(url,opts)};`);
 
-  const child = spawn(process.execPath, ['--require', preload, 'src/server.js'], {
+  const child = spawn(process.execPath, ['--experimental-sqlite', '--require', preload, 'src/server.js'], {
     cwd: path.resolve(__dirname, '..'), env: { ...process.env, PORT: String(port), BASE_URL: base, TOKEN: 'test-bot-token',
       DISCORD_ACCOUNT_TOKEN_SECRET: secret, DISCORD_CLIENT_ID: adminId, DISCORD_CLIENT_SECRET: 'test-client-secret',
       ADMIN_DISCORD_IDS: adminId, GUILD_ID: guildId, ROBO_CHECK_DATA_DIR: dir, SOLANA_RPC_URL: `http://127.0.0.1:${rpc.address().port}`, SOLARIAN_MARKETPLACE_FEED_ENABLED: 'false' },

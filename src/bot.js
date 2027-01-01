@@ -6,6 +6,8 @@ const {
   Routes
 } = require('discord.js');
 const verifyCommand = require('./commands/verify');
+const fees = require('./solarianFees');
+const feeDb = fees.openFees();
 const fs = require('fs');
 const WebSocket = require('ws');
 const { startMarketplaceFeed } = require('./marketplaceFeed');
@@ -18,6 +20,7 @@ const {
   buildVerifiedAccountIndex,
   readVerifiedEntries,
   readHolders,
+  walletHoldingsFile,
 } = require('./accountStore');
 
 // === Load and Validate Environment Variables ===
@@ -82,8 +85,7 @@ async function reconcileRoles(discordIds) {
     const state = readState();
     const guild = await client.guilds.fetch(process.env.GUILD_ID);
     if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) return false;
-    const holders = new Map(readHolders().map(holder => [String(holder.discordId), holder]));
-    const verified = buildVerifiedAccountIndex(readVerifiedEntries());
+    const holders = paidHolders();
     const roles = [];
     const mapping = listSettings(state).filter(item => item.type === 'role');
     for (const config of mapping.filter(item => item.value)) {
@@ -113,9 +115,8 @@ async function reconcileRoles(discordIds) {
       try {
         for (const { config, role } of roles) {
           if (!featureEnabled('discordRoleSync')) return false;
-          const wanted = config.key === 'ROLE_ID' ? verified.has(id) :
-            config.key === 'HOLDER_ROLE_ID' ? holders.has(id) && verified.has(id) :
-            verified.has(id) && titles.has(config.key.slice(11).replaceAll('_', ' ').toLowerCase());
+          const wanted = ['ROLE_ID', 'HOLDER_ROLE_ID'].includes(config.key) ? holders.has(id) :
+            titles.has(config.key.slice(11).replaceAll('_', ' ').toLowerCase());
           const has = member.roles.cache.has(role.id);
           if (wanted && !has) await member.roles.add(role);
           else if (!wanted && has) await member.roles.remove(role);
@@ -172,16 +173,23 @@ async function updateRoles(discordIds) {
 
 // Detect role-relevant changes when the listener or holder scanner publishes data.
 // Comparing the persisted snapshots also recovers from a missed WebSocket message.
+function paidHolders() {
+  const eligible = fees.eligibleMints(feeDb, buildVerifiedAccountIndex(readVerifiedEntries()));
+  const holders = new Map();
+  for (const holder of readHolders()) {
+    const id = String(holder.discordId);
+    const tokens = (holder.tokens || []).filter(token => eligible.get(id)?.has(token.mint));
+    if (tokens.length) holders.set(id, { ...holder, tokens });
+  }
+  return holders;
+}
+
 function readRoleState() {
   if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) return null;
   const state = new Map();
-  for (const id of buildVerifiedAccountIndex(readVerifiedEntries()).keys()) {
-    state.set(id, 'verified');
-  }
-  for (const holder of readHolders()) {
-    const id = String(holder.discordId);
+  for (const [id, holder] of paidHolders()) {
     const titles = [...getHolderTitles(holder)].sort();
-    state.set(id, JSON.stringify([state.has(id), titles]));
+    state.set(id, JSON.stringify(titles));
   }
   return state;
 }
@@ -214,7 +222,7 @@ function watchRoleData() {
   } catch (error) {
     console.error('❌ Failed to read initial role data:', error.message);
   }
-  for (const file of [verifiedFilePath, holdersFilePath, featureSettingsFile]) {
+  for (const file of [verifiedFilePath, holdersFilePath, walletHoldingsFile, fees.file, featureSettingsFile]) {
     fs.watchFile(file, { interval: 1000 }, check);
   }
 }
