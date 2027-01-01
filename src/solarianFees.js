@@ -39,6 +39,9 @@ function openFees(filename = file) {
       UNION ALL
       SELECT mint, owner, revision, status, amount, recipient FROM fee_overrides;
   `);
+  if (!db.prepare('PRAGMA table_info(audits)').all().some(column => column.name === 'breakdown')) {
+    db.exec('ALTER TABLE audits ADD COLUMN breakdown TEXT');
+  }
   return db;
 }
 
@@ -57,7 +60,8 @@ function holdings(accounts) {
 }
 
 function feeFor(db, discord, owner, mint) {
-  const row = db.prepare(`SELECT a.*, r.payment, r.discord, r.amount AS quotedAmount, r.recipient AS quotedRecipient FROM effective_fees a
+  const row = db.prepare(`SELECT a.*, audit.breakdown, r.payment, r.discord, r.amount AS quotedAmount, r.recipient AS quotedRecipient FROM effective_fees a
+    LEFT JOIN audits audit ON audit.mint = a.mint AND audit.owner = a.owner AND audit.sale = a.sale
     LEFT JOIN requests r ON a.sale = r.sale WHERE a.mint = ? AND a.owner = ?`).get(mint, owner);
   if (!row) return { status: 'checking' };
   if (row.payment || row.status === 'paid') return { status: 'paid' };
@@ -68,6 +72,7 @@ function feeFor(db, discord, owner, mint) {
   return {
     status: row.discord === discord ? 'pending' : 'unpaid',
     amount: row.amount, recipient: row.recipient,
+    ...(row.breakdown && { breakdown: JSON.parse(row.breakdown) }),
   };
 }
 
@@ -170,6 +175,14 @@ async function inspectBatch(db, items) {
         confirmsMagicEdenPayment(tx, transfer, price);
       const result = missingCreator && !confirmedSale ? { status: 'review' } : quote(audit);
       if (result.status === 'paid') result.amount = audit.netCreditLamports;
+      if (result.status === 'unpaid') {
+        result.breakdown = {
+          salePriceLamports: audit.salePriceLamports,
+          basisPoints: audit.basisPoints,
+          expectedLamports: audit.expectedLamports,
+          netCreditLamports: audit.netCreditLamports,
+        };
+      }
       saveAudit(db, item, { sale: signature, ...result });
     } catch {
       failed.push(item);
@@ -186,8 +199,9 @@ function saveAudit(db, holding, audit) {
     db.prepare('UPDATE fee_overrides SET acquisition = ? WHERE mint = ? AND acquisition IS NULL')
       .run(audit.sale, holding.mint);
   }
-  db.prepare('INSERT OR REPLACE INTO audits VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-    holding.mint, holding.owner, audit.sale || null, audit.status, audit.amount || null, audit.recipient || null, Date.now()
+  db.prepare('INSERT OR REPLACE INTO audits VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+    holding.mint, holding.owner, audit.sale || null, audit.status, audit.amount || null, audit.recipient || null, Date.now(),
+    audit.breakdown ? JSON.stringify(audit.breakdown) : null
   );
 }
 

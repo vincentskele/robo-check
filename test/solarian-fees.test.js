@@ -103,7 +103,11 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
     return Response.json([{ signature: 'sale', parserStatus: 'OK', parsed: { transactionStatus: 'OK', instructions: [instruction] } }]);
   });
   assert.deepEqual(await inspectBatch(db, [holding]), []);
-  assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'unpaid', amount: '61700000', recipient: creator });
+  assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'unpaid', amount: '61700000', recipient: creator,
+    breakdown: {
+      salePriceLamports: '1234000000', basisPoints: 500, expectedLamports: '61700000', netCreditLamports: '0',
+    },
+  });
 
   instruction.instructionName = 'execute_sale_v2';
   instruction.decoded.args.buyer_price = '1019000000';
@@ -118,7 +122,11 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
   assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'review' });
   instruction.decoded.args.buyer_price = '1039380000';
   await inspectBatch(db, [holding]);
-  assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'unpaid', amount: '51969000', recipient: creator });
+  assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'unpaid', amount: '51969000', recipient: creator,
+    breakdown: {
+      salePriceLamports: '1039380000', basisPoints: 500, expectedLamports: '51969000', netCreditLamports: '0',
+    },
+  });
 
   tx.transaction.message.accountKeys[1].pubkey = 'other';
   assert.deepEqual(await inspectBatch(db, [holding]), []);

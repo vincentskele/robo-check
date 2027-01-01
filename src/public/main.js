@@ -113,6 +113,11 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
+    function formatSol(lamports) {
+        const digits = lamports.padStart(10, '0');
+        return (digits.slice(0, -9) + '.' + digits.slice(-9)).replace(/\.?0+$/, '');
+    }
+
     function renderWalletSolarians(details, solarians, lookupId) {
         const summary = details.querySelector('summary');
         const content = details.querySelector('.wallet-solarians-content');
@@ -193,8 +198,22 @@ document.addEventListener("DOMContentLoaded", function () {
                 };
                 card.appendChild(button);
             } else if (fee?.status === 'pending') {
-                const digits = fee.amount.padStart(10, '0');
-                const amount = (digits.slice(0, -9) + '.' + digits.slice(-9)).replace(/\.?0+$/, '');
+                const amount = formatSol(fee.amount);
+                if (fee.breakdown) {
+                    const { salePriceLamports, basisPoints, expectedLamports, netCreditLamports } = fee.breakdown;
+                    const lines = [
+                        `Last sale price: ${formatSol(salePriceLamports)} SOL`,
+                        `${basisPoints / 100}% royalties: ${formatSol(expectedLamports)} SOL`,
+                    ];
+                    if (BigInt(netCreditLamports) > 0n) {
+                        lines.push(`Already paid: ${formatSol(netCreditLamports)} SOL`);
+                    }
+                    lines.push(`Due: ${amount} SOL`);
+                    const breakdown = document.createElement('p');
+                    breakdown.style.whiteSpace = 'pre-line';
+                    breakdown.textContent = lines.join('\n');
+                    card.appendChild(breakdown);
+                }
                 const instructions = document.createElement('p');
                 instructions.textContent = `Send exactly ${amount} SOL from any linked wallet to ${fee.recipient}. Roles update automatically after confirmation.`;
                 const copy = document.createElement('button');
