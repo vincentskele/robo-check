@@ -155,6 +155,16 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
   await inspectBatch(db, [current]);
   assert.equal(adminFee(db, current).sale, 'sale');
   assert.equal(feeFor(db, 'user', 'holder', mint).amount, '51969000');
+  for (const dao of [
+    '8sWinYWJV94nqNkDkG5wUgDk4N8v2ETD98m73FxmNp2P',
+    '2TpMt2hY7LGTedvgJyCyPqtidDSgSmvhQGKEPgBtMpxQ',
+  ]) {
+    results.move.meta.preTokenBalances[0].owner = dao;
+    results.move.transaction.message.accountKeys[2] = { pubkey: dao, signer: true };
+    results.move.transaction.message.instructions[0].parsed.info.authority = dao;
+    await inspectBatch(db, [current]);
+    assert.equal(feeFor(db, 'user', 'holder', mint).status, 'paid');
+  }
   results.move.transaction.message.instructions.push(payment('seller', 1000));
   await inspectBatch(db, [current]);
   assert.equal(feeFor(db, 'user', 'holder', mint).status, 'review');

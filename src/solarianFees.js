@@ -117,6 +117,35 @@ async function auditRpc(method, params) {
 }
 
 const ENTANGLER = 'qntmGodpGkrM42mN68VCZHXnKqDCT8rdY23wFcXCLPd';
+const DAO_WALLETS = new Set([
+  '8sWinYWJV94nqNkDkG5wUgDk4N8v2ETD98m73FxmNp2P',
+  '2TpMt2hY7LGTedvgJyCyPqtidDSgSmvhQGKEPgBtMpxQ',
+]);
+
+function isDaoGift(tx, mint, holder, destination) {
+  const { accountKeys, instructions } = tx.transaction.message;
+  const source = tx.meta.preTokenBalances.find(b => b.mint === mint && b.uiTokenAmount.amount === '1');
+  if (!DAO_WALLETS.has(source?.owner) || !accountKeys.some(k => k.pubkey === source.owner && k.signer)) return false;
+  if (!tx.meta.postTokenBalances.some(b => b.mint === mint && b.owner === holder &&
+      accountKeys[b.accountIndex]?.pubkey === destination && b.uiTokenAmount.amount === '1')) return false;
+  const address = accountKeys[source.accountIndex]?.pubkey;
+  let gifted = false;
+  for (const [index, instruction] of instructions.entries()) {
+    const { program, programId, parsed } = instruction;
+    if (programId === 'ComputeBudget111111111111111111111111111111') continue;
+    if (program === 'spl-associated-token-account' && ['create', 'createIdempotent'].includes(parsed?.type)) continue;
+    // The DAO's giveaway transaction includes this instruction without any inner calls.
+    if (programId === 'DeJBGdMFa1uynnnKiwrVioatTuHmNLpyFKnmB5kaFdzQ' &&
+        tx.meta.innerInstructions?.every(group => group.index !== index)) continue;
+    if (program !== 'spl-token') return false;
+    if (parsed?.type === 'closeAccount' && parsed.info.account === address) continue;
+    if (!['transfer', 'transferChecked'].includes(parsed?.type)) return false;
+    const { authority, multisigAuthority, source: from, destination: to } = parsed.info;
+    if ((authority || multisigAuthority) !== source.owner) return false;
+    if (from === address && to === destination) gifted = true;
+  }
+  return gifted;
+}
 
 function entanglerInstruction(tx, name) {
   const { instructions } = tx.transaction.message;
@@ -215,6 +244,7 @@ async function acquisition({ mint, owner }) {
       const balance = entries => entries?.find(item => item.accountIndex === index && item.mint === mint)?.uiTokenAmount.amount;
       if (balance(tx.meta.postTokenBalances) !== '1' || balance(tx.meta.preTokenBalances) === '1') continue;
       acquisition ??= signature;
+      if (isDaoGift(tx, mint, holder, address)) return { status: 'paid', acquisition };
       if (originalSwap && tx.meta.postTokenBalances.some(b => b.accountIndex === index && b.owner === holder) &&
           hasOriginalMint(tx, mint, address, '1')) {
         return { status: 'paid', acquisition };
