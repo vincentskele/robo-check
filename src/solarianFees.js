@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const { setTimeout: delay } = require('node:timers/promises');
 const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
 const { PublicKey } = require('@solana/web3.js');
@@ -78,14 +79,20 @@ function quote(audit) {
   return { status: 'unpaid', amount: String(amount), recipient: new PublicKey(recipient).toBase58() };
 }
 
+// Keep the background audit within the RPC budget shared with wallet verification.
+async function auditRpc(method, params) {
+  await delay(420);
+  return rpc(method, params);
+}
+
 async function acquisition({ mint, owner }) {
-  const accounts = await rpc('getTokenAccountsByOwner', [owner, { mint }, { ...finalized, encoding: 'jsonParsed' }]);
+  const accounts = await auditRpc('getTokenAccountsByOwner', [owner, { mint }, { ...finalized, encoding: 'jsonParsed' }]);
   const token = accounts.value.find(item => item.account.data.parsed.info.tokenAmount.amount === '1');
   if (!token) return { status: 'review' };
-  const history = await rpc('getSignaturesForAddress', [token.pubkey, { ...finalized, limit: 30 }]);
+  const history = await auditRpc('getSignaturesForAddress', [token.pubkey, { ...finalized, limit: 30 }]);
   for (const { signature, err } of history) {
     if (err) continue;
-    const tx = await rpc('getTransaction', [signature, transactionOptions]);
+    const tx = await auditRpc('getTransaction', [signature, transactionOptions]);
     if (!tx?.meta) throw new Error('Transaction unavailable');
     if (tx.meta.err) continue;
     const index = tx.transaction.message.accountKeys.findIndex(key => key.pubkey === token.pubkey);
@@ -113,7 +120,7 @@ async function inspectBatch(db, items) {
     }
   }
   if (!candidates.length) return failed;
-  const signatures = candidates.map(candidate => candidate.signature);
+  const signatures = [...new Set(candidates.map(candidate => candidate.signature))];
   let decoded;
   try {
     decoded = await decodeMarketplaceBatch(heliusApiKey(process.env.SOLANA_RPC_URL), signatures);
@@ -129,7 +136,7 @@ async function inspectBatch(db, items) {
         continue;
       }
       const sale = sales[0];
-      const asset = await rpc('getAsset', { id: item.mint });
+      const asset = await auditRpc('getAsset', { id: item.mint });
       const price = BigInt(sale.price);
       const marketplace = sale.creatorFee === undefined ? null : { price, fee: BigInt(sale.creatorFee) };
       const audit = assessRoyalty(tx, asset, { ...transfer, from: sale.seller }, price, marketplace);
@@ -225,7 +232,7 @@ function startFees(db) {
       const queue = current.map(item => ({ ...item, checked: lookup.get(item.mint, item.owner)?.checked || 0 }))
         .sort((a, b) => a.checked - b.checked);
       const due = queue.filter(item => Date.now() - item.checked >= 3600000 && Date.now() >= (retries.get(item.mint) || 0));
-      const batch = due.slice(0, 10);
+      const batch = due.slice(0, 5);
       const failed = await inspectBatch(db, batch);
       for (const item of batch) retries.delete(item.mint);
       for (const item of failed) retries.set(item.mint, Date.now() + 60000);

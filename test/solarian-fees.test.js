@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { openFees, quote, saveAudit, feeFor, requestPayment, matchPayment } = require('../src/solarianFees');
+const { inspectBatch, openFees, quote, saveAudit, feeFor, requestPayment, matchPayment } = require('../src/solarianFees');
 
 test('royalty quotes collect only the shortfall and reject ambiguous recipients', () => {
   const address = 'So11111111111111111111111111111111111111112';
@@ -56,4 +56,55 @@ test('a finalized exact transfer from a second linked wallet settles one sale on
   assert.equal(status('two'), 'pending');
   saveAudit(db, holding, { ...fee, sale: 'resale' });
   assert.equal(status('one'), 'unpaid');
+});
+
+test('a recognized finalized sale produces an exact fee and ambiguous transfers stay in review', async t => {
+  const { solariansMintList } = require('../src/data/solarians-mintlist.json');
+  const { MAGIC_EDEN } = require('../src/marketplaceEvents');
+  const mint = solariansMintList[0];
+  const creator = 'So11111111111111111111111111111111111111112';
+  const holding = { mint, discord: 'user', owner: 'buyer' };
+  const db = openFees(':memory:');
+  const previousUrl = process.env.SOLANA_RPC_URL;
+  const previousWallet = process.env.ROYALTIES_WALLET;
+  process.env.SOLANA_RPC_URL = 'https://mainnet.helius-rpc.com/?api-key=test';
+  process.env.ROYALTIES_WALLET = creator;
+  t.after(() => {
+    db.close();
+    if (previousUrl === undefined) delete process.env.SOLANA_RPC_URL;
+    else process.env.SOLANA_RPC_URL = previousUrl;
+    if (previousWallet === undefined) delete process.env.ROYALTIES_WALLET;
+    else process.env.ROYALTIES_WALLET = previousWallet;
+  });
+  const balance = owner => ({ accountIndex: 0, mint, owner, uiTokenAmount: { decimals: 0, amount: '1' } });
+  const tx = {
+    transaction: { message: { accountKeys: ['token', MAGIC_EDEN, creator].map(pubkey => ({ pubkey })) } },
+    meta: {
+      preTokenBalances: [{ ...balance('seller'), accountIndex: 3 }], postTokenBalances: [balance('buyer')],
+      preBalances: [0, 0, 0], postBalances: [0, 0, 0],
+    },
+  };
+  const instruction = {
+    programId: MAGIC_EDEN, instructionName: 'execute_sale',
+    decoded: {
+      args: { buyer_price: '1234000000', token_size: '1' },
+      accounts: [{ name: 'token_mint', pubkey: mint }, { name: 'buyer', pubkey: 'buyer' }, { name: 'seller', pubkey: 'seller' }],
+    },
+  };
+  const results = {
+    getTokenAccountsByOwner: { value: [{ pubkey: 'token', account: { data: { parsed: { info: { tokenAmount: { amount: '1' } } } } } }] },
+    getSignaturesForAddress: [{ signature: 'sale' }],
+    getTransaction: tx,
+    getAsset: { id: mint, royalty: { royalty_model: 'creators', basis_points: 500 }, creators: [{ address: creator, share: 100 }] },
+  };
+  t.mock.method(global, 'fetch', async (url, options) => {
+    const { method } = JSON.parse(options.body);
+    if (method) return Response.json({ result: results[method] });
+    return Response.json([{ signature: 'sale', parserStatus: 'OK', parsed: { transactionStatus: 'OK', instructions: [instruction] } }]);
+  });
+  assert.deepEqual(await inspectBatch(db, [holding]), []);
+  assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'unpaid', amount: '61700000', recipient: creator });
+  tx.transaction.message.accountKeys[1].pubkey = 'other';
+  assert.deepEqual(await inspectBatch(db, [holding]), []);
+  assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'review');
 });
