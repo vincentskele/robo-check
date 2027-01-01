@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Robo-Check</title>
-  <link rel="stylesheet" href="style.css?v=fee-lookup">
+  <link rel="stylesheet" href="style.css?v=wallet-fees">
   <link rel="icon" type="image/png" href="/favicon.png">
 </head>
 <body>
@@ -14,20 +14,10 @@
   </div>
   <p class="top-link-row"><a href="/holders">View verified holders</a></p>
 
-  <form id="feeLookup">
-    <label for="feeDiscordId">Check or pay Solarian fees</label>
-    <div class="field-row">
-      <input id="feeDiscordId" type="text" inputmode="numeric" autocomplete="off" placeholder="Discord ID" aria-label="Discord ID for fee lookup" pattern="[0-9]{17,20}" required>
-      <button type="submit">Check fees</button>
-    </div>
-    <p id="feeLookupStatus" role="status">Enter your Discord ID to check fees without signing in.</p>
-    <div id="feeResults"></div>
-  </form>
-
   <form id="verificationForm">
     <label for="discordId">Discord ID:</label>
     <div class="field-row">
-      <input type="text" id="discordId" name="discordId" required>
+      <input type="text" id="discordId" name="discordId" inputmode="numeric" required>
       <button type="button" id="discordLinkButton">Click to link Discord ID</button>
     </div>
     <br>
@@ -96,7 +86,7 @@
     <button type="button" id="verificationCloseButton" class="secondary-button">Close</button>
   </dialog>
 
-  <script src="main.js?v=fee-lookup"></script>
+  <script src="main.js?v=wallet-fees"></script>
 
 <footer>
   <p>© 2027 Robo-Check Verify |  Powered by RoboDAO.</p>

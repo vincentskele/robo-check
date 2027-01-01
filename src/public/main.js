@@ -215,10 +215,6 @@ document.addEventListener("DOMContentLoaded", function () {
         content.appendChild(grid);
     }
 
-    const lookup = document.getElementById('feeLookup');
-    const lookupInput = document.getElementById('feeDiscordId');
-    const lookupStatus = document.getElementById('feeLookupStatus');
-    const lookupResults = document.getElementById('feeResults');
     let lookupTimer;
     let lookupVersion = 0;
     let lastResults = '';
@@ -229,48 +225,42 @@ document.addEventListener("DOMContentLoaded", function () {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ discordId }),
             });
+            if (version !== lookupVersion) return;
+            if (response.status === 404) {
+                lastResults = '';
+                walletList.replaceChildren();
+                setPanelVisibility(false);
+                return;
+            }
+            if (!response.ok) throw new Error('Fee lookup failed.');
             const result = await response.json();
             if (version !== lookupVersion) return;
-            if (!response.ok) throw new Error(result.error);
             const snapshot = JSON.stringify(result.wallets);
-            lookupStatus.textContent = 'Pay from a wallet linked to this Discord ID.';
             if (snapshot !== lastResults) {
                 lastResults = snapshot;
-                const expanded = [...lookupResults.children].map(row => row.open);
-                lookupResults.replaceChildren();
-                result.wallets.forEach((wallet, index) => {
-                    const details = document.createElement('details');
-                    details.className = 'wallet-solarians';
-                    details.open = expanded[index] ?? Boolean(wallet.solarians?.length);
-                    const summary = document.createElement('summary');
-                    const content = document.createElement('div');
-                    content.className = 'wallet-solarians-content';
-                    details.append(summary, content);
-                    renderWalletSolarians(details, wallet.solarians, discordId);
-                    summary.textContent = `Wallet ${index + 1} · ${summary.textContent}`;
-                    lookupResults.appendChild(details);
-                });
+                renderWalletList(result, discordId);
+                setPanelVisibility(true);
             }
-            lookupTimer = setTimeout(() => checkFees(discordId, version), 15000);
-        } catch (error) {
-            if (version === lookupVersion) lookupStatus.textContent = error.message;
+        } catch {
+            if (version !== lookupVersion) return;
+            if (!lastResults) setPanelVisibility(false);
         }
+        lookupTimer = setTimeout(() => checkFees(discordId, version), 15000);
     }
 
-    lookup.addEventListener('submit', event => {
-        event.preventDefault();
+    function updateFeeLookup() {
+        if (linkedAccount && accountToken) return;
         clearTimeout(lookupTimer);
-        lookupResults.replaceChildren();
+        const version = ++lookupVersion;
         lastResults = '';
-        lookupStatus.textContent = 'Checking fees…';
-        checkFees(lookupInput.value.trim(), ++lookupVersion);
-    });
-    lookupInput.addEventListener('input', () => {
-        ++lookupVersion;
-        clearTimeout(lookupTimer);
-        lookupResults.replaceChildren();
-        lookupStatus.textContent = 'Enter your Discord ID to check fees without signing in.';
-    });
+        walletList.replaceChildren();
+        setPanelVisibility(false);
+        const discordId = discordInput.value.trim();
+        if (!discordIdPattern.test(discordId)) return;
+        lookupTimer = setTimeout(() => checkFees(discordId, version), 350);
+    }
+
+    discordInput.addEventListener('input', updateFeeLookup);
 
     function refreshWalletSolarians(account) {
         const scannedWallets = new Map((account.wallets || []).map(wallet => [wallet.walletAddress, wallet]));
@@ -285,22 +275,26 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    function renderWalletList(account) {
+    function renderWalletList(account, lookupId) {
         if (!walletList) return;
 
         const wallets = Array.isArray(account?.wallets) ? account.wallets : [];
+        accountSummaryText.classList.toggle('hidden', Boolean(lookupId));
+        addAnotherWalletButton.classList.toggle('hidden', Boolean(lookupId));
         if (!wallets.length) {
             walletList.innerHTML = `<div class="wallet-card empty-wallet-card">No linked wallets yet. Verify one below to get started.</div>`;
             return;
         }
 
+        const firstRender = !walletList.children.length;
         const expandedWallets = new Set([...walletList.querySelectorAll('.wallet-solarians[open]')]
             .map(details => details.closest('.wallet-card').dataset.walletAddress));
         walletList.innerHTML = '';
-        wallets.forEach((wallet) => {
+        wallets.forEach((wallet, index) => {
             const card = document.createElement('div');
             card.className = 'wallet-card';
-            card.dataset.walletAddress = wallet.walletAddress;
+            const key = lookupId ? String(index) : wallet.walletAddress;
+            card.dataset.walletAddress = key;
             card.innerHTML = `
                 <div class="wallet-card-header">
                     <div>
@@ -314,10 +308,20 @@ document.addEventListener("DOMContentLoaded", function () {
                 </details>
                 <div class="wallet-card-actions"></div>
             `;
-            card.querySelector('.wallet-address').textContent = wallet.walletAddress;
+            if (lookupId) {
+                card.querySelector('.wallet-card-title').textContent = `Wallet ${index + 1}`;
+                card.querySelector('.wallet-address').remove();
+                card.querySelector('.wallet-card-actions').remove();
+            } else {
+                card.querySelector('.wallet-address').textContent = wallet.walletAddress;
+            }
             const details = card.querySelector('.wallet-solarians');
-            details.open = expandedWallets.has(wallet.walletAddress);
-            renderWalletSolarians(details, wallet.solarians);
+            details.open = expandedWallets.has(key) || Boolean(lookupId && firstRender && wallet.solarians?.length);
+            renderWalletSolarians(details, wallet.solarians, lookupId);
+            if (lookupId) {
+                walletList.appendChild(card);
+                return;
+            }
 
             const actions = card.querySelector('.wallet-card-actions');
             if (actions && !wallet.isPrimary) {
@@ -380,6 +384,8 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     function hydrateAccountUi(account) {
+        clearTimeout(lookupTimer);
+        ++lookupVersion;
         linkedAccount = account;
         setPanelVisibility(Boolean(accountToken));
 
@@ -531,6 +537,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     async function loadAccount(hydrate = true) {
         if (!accountToken) {
+            updateFeeLookup();
             setPanelVisibility(false);
             return;
         }
@@ -544,6 +551,8 @@ document.addEventListener("DOMContentLoaded", function () {
             if (!response.ok) {
                 if (response.status === 401) {
                     accountToken = '';
+                    linkedAccount = null;
+                    updateFeeLookup();
                     window.localStorage.removeItem('roboCheckAccountToken');
                 }
                 throw new Error(account.error || 'Failed to load linked wallets.');
