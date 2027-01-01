@@ -304,7 +304,9 @@ client.once('ready', async () => {
 
 // === Load Interaction Handler ===
 const interactionCreateHandler = require('./events/interactionCreate.js');
-client.on('interactionCreate', (interaction) => interactionCreateHandler(interaction, client));
+client.on('interactionCreate', (interaction) => {
+  if (interaction.guildId === process.env.GUILD_ID) return interactionCreateHandler(interaction, client);
+});
 
 // === Log in to Discord ===
 client.login(process.env.TOKEN);
