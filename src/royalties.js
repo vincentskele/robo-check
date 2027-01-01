@@ -191,4 +191,10 @@ async function checkRoyalty(rpcUrl, signature, salePrice) {
   return { signature, blockTime: transaction.blockTime, ...assessRoyalty(transaction, asset, transfer, salePrice, marketplaceSale) };
 }
 
-module.exports = { parseSalePrice, identifyTransfer, assessRoyalty, extractTensorSale, checkRoyalty, rpcCall };
+function confirmsMagicEdenPayment(transaction, transfer, price) {
+  const payments = directSolTransfers(transaction).filter(info => info.source === transfer.to);
+  return payments.some(info => info.destination === transfer.from) &&
+    payments.reduce((total, info) => total + BigInt(info.lamports), 0n) === price;
+}
+
+module.exports = { parseSalePrice, identifyTransfer, assessRoyalty, extractTensorSale, checkRoyalty, rpcCall, confirmsMagicEdenPayment };

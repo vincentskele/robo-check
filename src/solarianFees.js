@@ -5,7 +5,7 @@ const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
 const { PublicKey } = require('@solana/web3.js');
 const { dataDir, readWalletHoldings, buildVerifiedAccountIndex, readVerifiedEntries } = require('./accountStore');
-const { rpcCall, identifyTransfer, assessRoyalty } = require('./royalties');
+const { rpcCall, identifyTransfer, assessRoyalty, confirmsMagicEdenPayment } = require('./royalties');
 const { MARKETPLACE_PROGRAMS } = require('./marketplaceEvents');
 const { decodeMarketplaceBatch } = require('./marketplaceFeed');
 const { heliusApiKey } = require('./marketplaceWebhook');
@@ -163,7 +163,12 @@ async function inspectBatch(db, items) {
       const price = BigInt(sale.price);
       const marketplace = sale.creatorFee === undefined ? null : { price, fee: BigInt(sale.creatorFee) };
       const audit = assessRoyalty(tx, asset, { ...transfer, from: sale.seller }, price, marketplace);
-      const result = quote(audit);
+      const missingCreator = audit.creators?.some(creator => creator.netLamports === null);
+      const confirmedSale = sale.marketplace === 'Magic Eden' && sale.seller === transfer.from &&
+        audit.status === 'no_payout_observed' && audit.creators.length === 1 &&
+        !tx.transaction.message.accountKeys.some(key => key.pubkey === audit.creators[0].address) &&
+        confirmsMagicEdenPayment(tx, transfer, price);
+      const result = missingCreator && !confirmedSale ? { status: 'review' } : quote(audit);
       if (result.status === 'paid') result.amount = audit.netCreditLamports;
       saveAudit(db, item, { sale: signature, ...result });
     } catch {

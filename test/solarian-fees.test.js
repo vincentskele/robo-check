@@ -104,6 +104,22 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
   });
   assert.deepEqual(await inspectBatch(db, [holding]), []);
   assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'unpaid', amount: '61700000', recipient: creator });
+
+  instruction.instructionName = 'execute_sale_v2';
+  instruction.decoded.args.buyer_price = '1019000000';
+  tx.transaction.message.accountKeys[2].pubkey = 'treasury';
+  const payment = (destination, lamports) => ({
+    program: 'system', parsed: { type: 'transfer', info: { source: 'buyer', destination, lamports } },
+  });
+  tx.meta.innerInstructions = [{ index: 0, instructions: [
+    payment('seller', 1019000000), payment('treasury', 20380000),
+  ] }];
+  await inspectBatch(db, [holding]);
+  assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'review' });
+  instruction.decoded.args.buyer_price = '1039380000';
+  await inspectBatch(db, [holding]);
+  assert.deepEqual(feeFor(db, 'user', 'buyer', mint), { status: 'unpaid', amount: '51969000', recipient: creator });
+
   tx.transaction.message.accountKeys[1].pubkey = 'other';
   assert.deepEqual(await inspectBatch(db, [holding]), []);
   assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'review');
