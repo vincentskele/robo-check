@@ -6,8 +6,11 @@ const {
   Routes
 } = require('discord.js');
 const verifyCommand = require('./commands/verify');
-const fees = require('./solarianFees');
-const feeDb = fees.openFees();
+const oxen = process.env.COLLECTION === 'oxen';
+const fees = oxen ? null : require('./solarianFees');
+const feeDb = fees?.openFees();
+const { writeJsonAtomic } = require('./atomicJson');
+const path = require('path');
 const fs = require('fs');
 const WebSocket = require('ws');
 const { startMarketplaceFeed } = require('./marketplaceFeed');
@@ -20,13 +23,15 @@ const {
   buildVerifiedAccountIndex,
   readVerifiedEntries,
   readHolders,
+  readWalletHoldings,
   walletHoldingsFile,
 } = require('./accountStore');
 
 // === Load and Validate Environment Variables ===
 const API_BASE_URL = process.env.API_BASE_URL?.trim() || "http://localhost:3000";
 const WEBSOCKET_URL = process.env.WEBSOCKET_URL?.trim() || "ws://127.0.0.1:4000";
-const REQUIRED_ENV_VARS = ["TOKEN", "CLIENT_ID", "GUILD_ID", "HOLDER_ROLE_ID", "ROLE_ID"];
+const REQUIRED_ENV_VARS = ["TOKEN", "CLIENT_ID", "GUILD_ID", "HOLDER_ROLE_ID"];
+if (!oxen) REQUIRED_ENV_VARS.push("ROLE_ID");
 
 REQUIRED_ENV_VARS.forEach(varName => {
   if (!process.env[varName]) {
@@ -39,7 +44,7 @@ REQUIRED_ENV_VARS.forEach(varName => {
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMembers
+    ...(oxen ? [] : [GatewayIntentBits.GuildMembers])
   ]
 });
 
@@ -78,6 +83,40 @@ function getHolderTitles(holder) {
 let lastRoleSync = null;
 let lastRoleSyncSucceeded = null;
 
+async function reconcileOxen(guild, discordIds) {
+  const role = await guild.roles.fetch(process.env.HOLDER_ROLE_ID);
+  if (!role?.editable || !safeManagedRole(role)) {
+    console.warn('Oxen role requires Manage Roles and a higher bot role.');
+    return false;
+  }
+  const file = path.join(path.dirname(holdersFilePath), `oxen-grants-${guild.id}-${role.id}.json`);
+  const grants = new Set(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []);
+  const holders = eligibleHolders();
+  const targets = discordIds || new Set([...grants, ...holders.keys()]);
+  let success = true;
+  for (const id of targets) {
+    if (!featureEnabled('discordRoleSync')) return false;
+    try {
+      const member = await guild.members.fetch({ user: id, force: true });
+      if (holders.has(id)) {
+        if (member.roles.cache.has(role.id)) continue;
+        await member.roles.add(role, 'Verified Oxen holder');
+        grants.add(id);
+      } else {
+        if (!grants.has(id)) continue;
+        if (member.roles.cache.has(role.id)) await member.roles.remove(role, 'Oxen ownership ended');
+        grants.delete(id);
+      }
+      writeJsonAtomic(file, [...grants]);
+    } catch (error) {
+      if (error.code === 10007) continue;
+      success = false;
+      console.error('Oxen role update failed:', error.message);
+    }
+  }
+  return success;
+}
+
 async function reconcileRoles(discordIds) {
   if (!featureEnabled('discordRoleSync')) return false;
   let success = true;
@@ -85,7 +124,8 @@ async function reconcileRoles(discordIds) {
     const state = readState();
     const guild = await client.guilds.fetch(process.env.GUILD_ID);
     if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) return false;
-    const holders = paidHolders();
+    if (oxen) return await reconcileOxen(guild, discordIds);
+    const holders = eligibleHolders();
     const roles = [];
     const mapping = listSettings(state).filter(item => item.type === 'role');
     for (const config of mapping.filter(item => item.value)) {
@@ -173,7 +213,20 @@ async function updateRoles(discordIds) {
 
 // Detect role-relevant changes when the listener or holder scanner publishes data.
 // Comparing the persisted snapshots also recovers from a missed WebSocket message.
-function paidHolders() {
+function eligibleHolders() {
+  if (oxen) {
+    const accounts = buildVerifiedAccountIndex(readVerifiedEntries());
+    const holders = new Map();
+    for (const holder of readWalletHoldings()) {
+      const id = String(holder.discordId);
+      const wallets = accounts.get(id)?.wallets || [];
+      if (holder.wallets?.some(scanned => scanned.solarians?.length && wallets.some(wallet =>
+        wallet.walletAddress === scanned.walletAddress && wallet.verifiedAt === scanned.verifiedAt))) {
+        holders.set(id, holder);
+      }
+    }
+    return holders;
+  }
   const eligible = fees.eligibleMints(feeDb, buildVerifiedAccountIndex(readVerifiedEntries()));
   const holders = new Map();
   for (const holder of readHolders()) {
@@ -187,7 +240,7 @@ function paidHolders() {
 function readRoleState() {
   if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) return null;
   const state = new Map();
-  for (const [id, holder] of paidHolders()) {
+  for (const [id, holder] of eligibleHolders()) {
     const titles = [...getHolderTitles(holder)].sort();
     state.set(id, JSON.stringify(titles));
   }
@@ -222,7 +275,7 @@ function watchRoleData() {
   } catch (error) {
     console.error('❌ Failed to read initial role data:', error.message);
   }
-  for (const file of [verifiedFilePath, holdersFilePath, walletHoldingsFile, fees.file, featureSettingsFile]) {
+  for (const file of [verifiedFilePath, holdersFilePath, walletHoldingsFile, fees?.file, featureSettingsFile].filter(Boolean)) {
     fs.watchFile(file, { interval: 1000 }, check);
   }
 }
@@ -275,7 +328,7 @@ client.once('ready', async () => {
 
   watchRoleData();
   connectWebSocket();
-  startMarketplaceFeed(client).catch(error => console.error('❌ Marketplace feed startup failed:', error.message));
+  if (!oxen) startMarketplaceFeed(client).catch(error => console.error('❌ Marketplace feed startup failed:', error.message));
   let previousMapping = '';
   let lastScheduled = 0;
   let lastCommandAttempt = 0;
@@ -311,7 +364,9 @@ client.once('ready', async () => {
 
 // === Load Interaction Handler ===
 const interactionCreateHandler = require('./events/interactionCreate.js');
-client.on('interactionCreate', (interaction) => interactionCreateHandler(interaction, client));
+client.on('interactionCreate', (interaction) => {
+  if (interaction.guildId === process.env.GUILD_ID) return interactionCreateHandler(interaction, client);
+});
 
 // === Log in to Discord ===
 client.login(process.env.TOKEN);

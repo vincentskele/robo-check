@@ -225,39 +225,6 @@ test('admin routes require authorization and support Discord login, overview, an
     assert.equal(checked.status, 200);
     assert.equal((await checked.json()).status, 'meets_target');
     assert.equal(calls, 2);
-    write('wallet-holdings.json', [{ discordId: adminId, wallets: [{
-      walletAddress: buyer, verifiedAt: now, solarians: [{ mint, name: 'Solarian', privateField: buyer }],
-    }] }]);
-    const feesUrl = base + '/api/admin/fees/' + adminId;
-    const json = { 'Content-Type': 'application/json' };
-    const lookup = () => fetch(base + '/api/fees/lookup', {
-      method: 'POST', headers: json, body: JSON.stringify({ discordId: adminId }),
-    }).then(r => r.json());
-    const pay = () => fetch(base + '/api/fees/pay/' + mint, {
-      method: 'POST', headers: json, body: JSON.stringify({ discordId: adminId }),
-    });
-    const edit = (auth, body) => fetch(feesUrl + '/' + mint, {
-      method: 'PUT', headers: { ...auth, ...json }, body: JSON.stringify(body),
-    });
-    assert.equal((await fetch(feesUrl)).status, 401);
-    assert.equal((await edit({}, { status: 'paid' })).status, 401);
-    assert.equal((await edit({ Authorization: 'Bearer ' + tokenFor(memberId) }, { status: 'paid' })).status, 403);
-    assert.equal((await pay()).status, 409);
-    const list = await lookup();
-    assert.equal(JSON.stringify(list).includes(buyer), false);
-    assert.equal(list.wallets[0].solarians[0].fees.status, 'checking');
-    const detail = await (await fetch(feesUrl, { headers })).json();
-    const version = detail.wallets[0].solarians[0].fees.version;
-    const change = { version, status: 'unpaid', amount: '0.025', reason: 'Reviewed sale' };
-    assert.equal((await edit(headers, { ...change, reason: '' })).status, 400);
-    assert.equal((await edit(headers, change)).status, 200);
-    assert.equal((await edit(headers, { ...change, status: 'paid' })).status, 400);
-    assert.deepEqual(await (await pay()).json(), { status: 'pending', amount: '25000000', recipient: creator });
-    assert.equal((await lookup()).wallets[0].solarians[0].fees.status, 'pending');
-    const pending = await (await fetch(feesUrl, { headers })).json();
-    assert.equal((await edit(headers, { ...change, status: 'paid', version: pending.wallets[0].solarians[0].fees.version })).status, 200);
-    assert.deepEqual((await lookup()).wallets[0].solarians[0].fees, { status: 'paid' });
-    assert.equal((await pay()).status, 409);
     const settingsUrl = base + '/api/admin/settings';
     const operationsUrl = base + '/api/admin/operations';
     assert.equal((await fetch(settingsUrl)).status, 401);
@@ -298,6 +265,117 @@ test('admin routes require authorization and support Discord login, overview, an
     const logout = await fetch(`${base}/api/admin/logout`, { method: 'POST', headers });
     assert.equal(logout.status, 204);
     assert.match(logout.headers.get('set-cookie'), /Expires=Thu, 01 Jan 1970/);
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill('SIGTERM');
+    await exited;
+    rpc.closeAllConnections();
+    await new Promise(resolve => rpc.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Oxen restricts admin access to the operator, owner and explicitly added IDs', { timeout: 20000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-admin-test-'));
+  let calls = 0;
+  const rpc = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = JSON.parse(Buffer.concat(chunks));
+    calls++;
+    const result = request.method === 'getSlot' ? 100 : request.method === 'getTransaction' ? sale() : request.method === 'getAsset' ? asset : null;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
+  });
+  rpc.listen(0, '127.0.0.1');
+  await once(rpc, 'listening');
+  const port = 20000 + crypto.randomInt(20000);
+  const base = `http://127.0.0.1:${port}`;
+  const secret = 'test-account-secret';
+  const now = Date.now();
+  const write = (name, data) => fs.writeFileSync(path.join(dir, name), JSON.stringify(data));
+  write('verified.json', [{ discordId: adminId, walletAddress: buyer, verifiedAt: now, linked: true }]);
+  write('holders.json', [{ discordId: adminId, tokens: [{ mint, metadata: null }] }]);
+  write('tokens.json', [{ discordId: memberId, walletAddress: seller, expiresAt: now + 100000, createdAt: now }]);
+  write('holder-status.json', { updatedAt: now, subscriptions: { healthy: true }, lastFullScan: now });
+  const preload = path.join(dir, 'mock-discord.cjs');
+  const guildId = '345678901234567890';
+  const safeRole = '567890123456789012';
+  const unsafeRole = '678901234567890123';
+  const botRole = '789012345678901234';
+  const channelId = '890123456789012345';
+  const mockDiscord = {
+    ['guilds/' + guildId]: { owner_id: safeRole, roles: [{ id: botRole, permissions: '8' }] },
+    ['guilds/' + guildId + '/members/' + memberId]: { roles: [botRole] },
+    'users/@me': { id: adminId },
+    ['guilds/' + guildId + '/roles']: [
+      { id: guildId, name: '@everyone', permissions: '0', position: 0 },
+      { id: safeRole, name: 'Holder', permissions: '0', position: 1 },
+      { id: unsafeRole, name: 'Admin', permissions: '8', position: 2 },
+      { id: botRole, name: 'Bot', permissions: '8', position: 3, managed: true },
+    ],
+    ['guilds/' + guildId + '/channels']: [{ id: channelId, name: 'sales', type: 0, permission_overwrites: [] }],
+    ['guilds/' + guildId + '/members/' + adminId]: { roles: [botRole] },
+  };
+  fs.writeFileSync(preload, `const original=global.fetch; const responses=${JSON.stringify(mockDiscord)}; global.fetch=(url,opts)=>{if(String(url)==='https://discord.com/api/oauth2/token')return Promise.resolve(Response.json({access_token:'mock'}));if(String(url)==='https://discord.com/api/users/@me')return Promise.resolve(Response.json({id:'${adminId}'}));const prefix='https://discord.com/api/v10/';if(String(url).startsWith(prefix))return Promise.resolve(Response.json(responses[String(url).slice(prefix.length)] || {}, {status:responses[String(url).slice(prefix.length)] ? 200:404}));return original(url,opts)};`);
+
+  const child = spawn(process.execPath, ['--experimental-sqlite', '--require', preload, 'src/server.js'], {
+    cwd: path.resolve(__dirname, '..'), env: { ...process.env, PORT: String(port), BASE_URL: base, TOKEN: 'test-bot-token',
+      DISCORD_ACCOUNT_TOKEN_SECRET: secret, DISCORD_CLIENT_ID: adminId, DISCORD_CLIENT_SECRET: 'test-client-secret',
+      COLLECTION: 'oxen', OXEN_ADMIN_DISCORD_ID: adminId, HOLDER_ROLE_ID: safeRole, GUILD_ID: guildId, ROBO_CHECK_DATA_DIR: dir, SOLANA_RPC_URL: `http://127.0.0.1:${rpc.address().port}`, ROYALTIES_WALLET: creator, SOLARIAN_MARKETPLACE_FEED_ENABLED: 'false' },
+    stdio: 'ignore',
+  });
+  const tokenFor = id => {
+    const payload = Buffer.from(JSON.stringify({ discordId: id, exp: Date.now() + 60000 })).toString('base64url');
+    return `${payload}.${crypto.createHmac('sha256', secret).update(payload).digest('base64url')}`;
+  };
+  const overview = options => fetch(`${base}/api/admin/overview`, options);
+  const audit = (headers, body = { signature, salePrice: '1' }) => fetch(`${base}/api/admin/royalty-check`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const toggle = (headers, key, enabled) => fetch(`${base}/api/admin/features/${key}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ enabled }),
+  });
+  try {
+    let ready = false;
+    for (let i = 0; i < 50; i++) {
+      try { ready = (await fetch(`${base}/admin`)).ok; } catch {}
+      if (ready) break;
+      await delay(100);
+    }
+    assert.ok(ready);
+    const auth = id => ({ Authorization: 'Bearer ' + tokenFor(id) });
+    assert.equal((await overview()).status, 401);
+    assert.equal((await overview({ headers: auth(memberId) })).status, 403);
+    assert.equal((await overview({ headers: auth(safeRole) })).status, 200);
+    assert.match(await (await fetch(base + '/admin')).text(), /Linked Oxen/);
+    assert.match((await fetch(base)).headers.get('content-security-policy'), /cdn.helius-rpc.com/);
+    const login = await fetch(`${base}/auth/discord?admin=1`, { redirect: 'manual' });
+    const state = new URL(login.headers.get('location')).searchParams.get('state');
+    assert.match(state, /^admin\./);
+    const stateCookie = login.headers.get('set-cookie').split(';')[0];
+    const callback = await fetch(`${base}/auth/discord/callback?code=mock&state=${encodeURIComponent(state)}`, { headers: { Cookie: stateCookie }, redirect: 'manual' });
+    assert.equal(callback.headers.get('location'), '/admin');
+    const adminCookie = callback.headers.getSetCookie().find(cookie => cookie.startsWith('roboCheckAdminSession='));
+    assert.match(adminCookie, /HttpOnly/);
+    assert.match(adminCookie, /Path=\/api\/admin/);
+    const headers = { Cookie: adminCookie.split(';')[0] };
+    const response = await overview({ headers });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.counts.collection, 1111);
+    assert.deepEqual(data.adminAccess, { managers: [safeRole, adminId], ids: [] });
+    assert.equal((await audit(headers)).status, 404);
+    const change = (actor, discordId, enabled) => fetch(base + '/api/admin/administrators', {
+      method: 'PATCH', headers: { ...auth(actor), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discordId, enabled }),
+    });
+    assert.equal((await change(adminId, safeRole, false)).status, 400);
+    assert.equal((await change(adminId, memberId, true)).status, 200);
+    assert.equal((await overview({ headers: auth(memberId) })).status, 200);
+    assert.equal((await change(memberId, unsafeRole, true)).status, 403);
+    assert.equal((await change(safeRole, memberId, false)).status, 200);
+    assert.equal((await overview({ headers: auth(memberId) })).status, 403);
   } finally {
     const exited = once(child, 'exit');
     child.kill('SIGTERM');

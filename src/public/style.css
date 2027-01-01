@@ -684,3 +684,55 @@ footer p strong {
   padding: 8px;
   font-size: 14px;
 }
+
+.oxen-stamp {
+  position: relative;
+  margin: 20px auto 6px;
+  padding: 5px 36px 12px;
+  transform: rotate(-6deg);
+  background: linear-gradient(125deg, #6425ca, #08091b 25% 75%, #4921a8);
+  border: 2px solid #71f6ff;
+  border-radius: 7px;
+  box-shadow: 4px 5px #18132c;
+}
+
+.oxen-stamp span {
+  display: block;
+  font: italic 1000 54px/1 Arial, sans-serif;
+  letter-spacing: -3px;
+  transform: scaleX(1.5);
+  background: linear-gradient(white 30%, #bcbdf5 65%, #7dfaff);
+  background-clip: text;
+  color: transparent;
+  text-shadow: none;
+}
+
+.oxen-stamp::before {
+  content: "";
+  position: absolute;
+  top: -14px;
+  right: 20px;
+  width: 36px;
+  height: 22px;
+  background: #6efaff;
+  clip-path: polygon(0 0, 30% 45%, 50% 0, 70% 45%, 100% 0, 85% 100%, 15% 100%);
+}
+
+.oxen-stamp::after {
+  content: "";
+  position: absolute;
+  bottom: 7px;
+  left: 16%;
+  width: 68%;
+  height: 4px;
+  background: linear-gradient(90deg, #68ffff, #9642ff);
+  transform: skewX(-45deg);
+}
+
+.oxen .top-link-row {
+  color: #91faff;
+}
+
+.oxen .wallet-solarian img {
+  image-rendering: auto;
+}

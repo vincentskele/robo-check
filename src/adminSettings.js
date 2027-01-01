@@ -33,6 +33,10 @@ function updateState(change) {
 }
 
 function definitions(state = readState()) {
+  if (process.env.COLLECTION === 'oxen') {
+    return Object.entries(numeric).map(([key, [label, fallback, min, max, scale]]) =>
+      ({ key, label, type: 'number', fallback, min, max, scale }));
+  }
   const roles = { ROLE_ID: 'Verified role', HOLDER_ROLE_ID: 'Holder role' };
   for (const key of new Set([...Object.keys(process.env), ...Object.keys(state.overrides)])) {
     if (key.startsWith('TITLE_ROLE_')) roles[key] = `Title: ${key.slice(11).replaceAll('_', ' ').toLowerCase()}`;
@@ -104,6 +108,19 @@ function saveSettings(changes, actor, expected) {
   });
 }
 
+function updateAdminList(discordId, enabled, actor) {
+  return updateState(state => {
+    const ids = new Set(state.adminIds || []);
+    if (ids.has(discordId) !== enabled) {
+      if (enabled) ids.add(discordId);
+      else ids.delete(discordId);
+      state.adminIds = [...ids];
+      audit(state, actor, enabled ? 'Administrator added' : 'Administrator removed', { discordId });
+    }
+    return [...ids];
+  });
+}
+
 function enqueueCommand(type, target, actor) {
   return updateState(state => {
     const existing = state.commands.find(command => command.type === type && command.target === target && !command.completedAt);
@@ -135,4 +152,4 @@ function reportService(name, status) {
   writeJsonAtomic(path.join(dataDir, `${name}-status.json`), { ...status, updatedAt: Date.now() });
 }
 
-module.exports = { settingsFile, readState, setting, listSettings, validateSettings, saveSettings, recordAudit, enqueueCommand, completeCommand, clearRetiredRoles, reportService };
+module.exports = { settingsFile, readState, setting, listSettings, validateSettings, saveSettings, recordAudit, updateAdminList, enqueueCommand, completeCommand, clearRetiredRoles, reportService };

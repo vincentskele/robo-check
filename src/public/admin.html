@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Robo-Check | Administration</title>
-  <link rel="stylesheet" href="/admin.css?v=fees">
+  <link rel="stylesheet" href="/admin.css">
   <link rel="icon" type="image/png" href="/favicon.png">
-  <script src="/admin.js?v=fees" defer></script>
+  <script src="/admin.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -31,10 +31,20 @@
         <article><p>Linked Solarians</p><strong id="solarians">—</strong><small id="collection"></small></article>
         <article><p>Pending verifications</p><strong id="pending">—</strong></article>
       </div>
+      <section class="panel table-panel" id="adminAccess" hidden>
+        <div class="section-title"><h2>Administrator access</h2><p class="muted" id="adminFeedback" role="status"></p></div>
+        <form id="adminForm" class="action-buttons">
+          <input id="adminId" aria-label="Discord user ID" placeholder="Discord user ID" inputmode="numeric" pattern="[0-9]{17,20}" maxlength="20" required>
+          <button type="submit">Add administrator</button>
+        </form>
+        <div class="table-scroll"><table><thead><tr><th>Discord ID</th><th>Access</th><th>Actions</th></tr></thead><tbody id="adminRows"></tbody></table></div>
+      </section>
       <section class="panel feature-panel" aria-labelledby="featuresHeading">
         <div class="section-title"><h2 id="featuresHeading">Feature controls</h2><p id="featureFeedback" class="muted" role="status"></p></div>
         <p class="muted">Changes are saved and applied automatically.</p>
+<!-- solarians -->
         <div class="marketplace-status"><span class="badge" id="marketplaceBadge">Unknown</span><p class="muted" id="marketplaceMessage"></p></div>
+<!-- /solarians -->
         <div id="featureList" class="feature-list"></div>
       </section>
       <section class="panel table-panel" aria-labelledby="settingsHeading">
@@ -63,6 +73,7 @@
           <p class="muted" id="monitorMessage" role="status"></p>
           <dl class="metrics" id="monitorMetrics"></dl>
         </section>
+<!-- solarians -->
         <section class="panel" aria-labelledby="royaltyHeading">
           <div class="section-title"><h2 id="royaltyHeading">Royalty audit</h2></div>
           <p class="muted">Check native SOL payments against the Solarian’s current on-chain royalty settings.</p>
@@ -77,6 +88,7 @@
           <p class="fineprint">Recognized Tensor sales use the decoded sale price automatically. For other sales, enter the marketplace’s price. Bundles, SPL-token payments, and historical royalty settings may require manual review.</p>
           <div id="royaltyResult" aria-live="polite"></div>
         </section>
+<!-- /solarians -->
       </div>
       <section class="panel table-panel">
         <div class="section-title"><h2>Verified accounts</h2><input id="search" type="search" placeholder="Search Discord ID, handle, wallet" aria-label="Search verified accounts"></div>
@@ -87,24 +99,18 @@
         <div class="section-title"><h2>Pending verifications</h2><span class="muted" id="pendingCount"></span></div>
         <div class="table-scroll"><table><thead><tr><th>Discord ID</th><th>Wallet</th><th>Expires</th><th>Actions</th></tr></thead><tbody id="pendingRows"></tbody></table></div>
       </section>
+<!-- solarians -->
       <section class="panel table-panel">
         <div class="section-title"><h2>Marketplace announcement history</h2><span class="muted" id="marketplaceQueue"></span></div>
         <div class="table-scroll"><table><thead><tr><th>Event</th><th>Transaction</th><th>Received</th><th>Delivery</th></tr></thead><tbody id="marketplaceRows"></tbody></table></div>
         <p class="fineprint">History covers recent events retained by the marketplace worker.</p>
       </section>
+<!-- /solarians -->
       <section class="panel table-panel">
         <div class="section-title"><h2>Administrator audit log</h2><span class="muted">Last 100 actions</span></div>
         <div class="table-scroll"><table><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Details</th></tr></thead><tbody id="auditRows"></tbody></table></div>
       </section>
     </div>
   </main>
-  <dialog id="feeDialog" aria-labelledby="feeHeading">
-    <div class="section-title">
-      <h2 id="feeHeading">Solarian fees</h2>
-      <button class="secondary" id="closeFees">Close</button>
-    </div>
-    <p id="feeFeedback" role="status"></p>
-    <div id="feeRows"></div>
-  </dialog>
 </body>
 </html>

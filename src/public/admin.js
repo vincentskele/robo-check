@@ -1,5 +1,6 @@
 'use strict';
 
+const oxen = document.body.classList.contains('oxen');
 const $ = id => document.getElementById(id);
 const number = value => Number(value || 0).toLocaleString();
 const date = value => value ? new Date(value).toLocaleString() : '—';
@@ -17,6 +18,7 @@ let settingsChoices = null;
 let savingSettings = false;
 let loadingSettings = false;
 let loadingOperations = false;
+let savingAccess = false;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -42,15 +44,22 @@ function showLogin(message) {
   $('logout').hidden = true;
   users = [];
   $('userRows').replaceChildren();
-  $('feeDialog').close();
-  $('feeRows').replaceChildren();
+  $('feeDialog')?.close();
+  $('feeRows')?.replaceChildren();
+  $('adminRows').replaceChildren();
+  $('adminForm').reset();
+  $('adminFeedback').textContent = '';
+  $('adminAccess').hidden = true;
   $('pendingRows').replaceChildren();
-  $('royaltyResult').replaceChildren();
+  $('royaltyResult')?.replaceChildren();
   $('featureList').replaceChildren();
+  $('roleRows')?.replaceChildren();
+  $('roleAccessForm')?.reset();
+  if (!oxen) $('roleFeedback').textContent = '';
   currentFeatures = [];
   currentSettings = null;
   settingsChoices = null;
-  for (const id of ['settingsFields', 'serviceHealth', 'configurationHealth', 'operationRows', 'marketplaceRows', 'auditRows']) $(id).replaceChildren();
+  for (const id of ['settingsFields', 'serviceHealth', 'configurationHealth', 'operationRows', 'marketplaceRows', 'auditRows']) $(id)?.replaceChildren();
   $('saveSettings').disabled = true;
   $('featureFeedback').textContent = '';
 }
@@ -83,6 +92,7 @@ function renderMonitor(status) {
   $('monitorMessage').textContent = stale ? 'Waiting for a recent report from the holder scanner.' :
     status.lastScanFailed ? 'The last full scan failed. The previous ownership snapshot is retained.' :
     status.subscriptions?.capacityExceeded ? 'Subscription capacity reached. Scheduled scans cover remaining wallets.' :
+    oxen ? 'Metaplex Core ownership is checked in batches and when a wallet is linked or rechecked.' :
     liveDisabled ? 'Live subscriptions are disabled. Scheduled scans and new wallet checks continue.' :
     healthy ? 'Relevant token changes trigger targeted wallet checks.' : 'Scheduled scans cover unavailable subscriptions.';
   const subscriptions = status?.subscriptions;
@@ -119,6 +129,7 @@ function renderFeatures(features = []) {
     return row;
   });
   $('featureList').replaceChildren(...rows);
+  if (oxen) return;
   const auditEnabled = features.find(feature => feature.key === 'royaltyAudit')?.enabled !== false;
   $('royaltyForm').hidden = !auditEnabled;
   $('royaltyDisabled').hidden = auditEnabled;
@@ -191,8 +202,9 @@ function renderUsers() {
     const tokens = element('td', number(user.tokenCount));
     const fees = element('button', 'View fees', 'secondary');
     fees.onclick = () => showFees(user.discordId);
-    tokens.append(fees);
+    if (!oxen) tokens.append(fees);
     row.append(identity, wallets, tokens, element('td', date(latestVerification(user))));
+
     return row;
   });
   $('userRows').replaceChildren(...(rows.length ? rows : [emptyRow(4, 'No matching accounts.')]));
@@ -200,6 +212,53 @@ function renderUsers() {
   $('prev').disabled = page === 0;
   $('next').disabled = start + pageSize >= filtered.length;
 }
+
+function renderAdminAccess(access) {
+  $('adminAccess').hidden = !access?.managers;
+  if (!access?.managers) return;
+  const entries = [...access.managers, ...access.ids];
+  $('adminRows').replaceChildren(...entries.map(id => {
+    const row = element('tr');
+    const actions = element('td');
+    const protectedId = access.managers.includes(id);
+    if (!protectedId) {
+      const remove = element('button', 'Remove', 'secondary compact');
+      remove.addEventListener('click', () => {
+        if (confirm(`Remove dashboard access for ${id}?`)) void changeAccess(id, false);
+      });
+      actions.append(remove);
+    }
+    const label = id === access.managers[0] ? 'Server owner' : protectedId ? 'Operator' : 'Administrator';
+    row.append(element('td', id, 'mono'), element('td', label), actions);
+    return row;
+  }));
+}
+
+async function changeAccess(discordId, enabled) {
+  if (savingAccess) return;
+  savingAccess = true;
+  const version = sessionVersion;
+  try {
+    const access = await request('/api/admin/administrators', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discordId, enabled }),
+    });
+    if (version !== sessionVersion) return;
+    renderAdminAccess(access);
+    $('adminForm').reset();
+    $('adminFeedback').textContent = enabled ? 'Administrator added.' : 'Administrator removed.';
+    void loadOperations();
+  } catch (error) {
+    if (version === sessionVersion) $('adminFeedback').textContent = error.message;
+  } finally {
+    savingAccess = false;
+  }
+}
+
+$('adminForm').addEventListener('submit', event => {
+  event.preventDefault();
+  void changeAccess($('adminId').value.trim(), true);
+});
 
 const feeLabels = {
   paid: 'Paid', unpaid: 'Unpaid', review: 'Needs review', checking: 'Checking', pending: 'Awaiting payment',
@@ -215,6 +274,22 @@ function feeEditor(discord, token) {
   row.append(element('p', origin, 'muted'));
   if (fee.amount) row.append(element('p', `${fee.status === 'paid' ? 'Recorded amount' : 'Balance'} · ${sol(fee.amount)}`));
   if (fee.sale) row.append(element('small', 'Acquisition'), addressLink(fee.sale, 'tx'));
+  if (fee.status === 'review' || (fee.status === 'paid' && fee.lastSale?.signature && fee.lastSale.signature !== fee.sale)) {
+    const sale = fee.lastSale;
+    const labels = {
+      meets_target: 'Royalties paid', below_target: 'Partial royalties',
+      no_payout_observed: 'No payout observed', no_royalty_configured: 'Current rate is zero',
+      net_credit_meets_target: 'Creator credits need verification', unverifiable: 'Payment unclear',
+    };
+    if (sale) {
+      row.append(element('p', `Last sale · ${labels[sale.status] || 'Payment unclear'}`), addressLink(sale.signature, 'tx'));
+      if (sale.paid != null && sale.expected != null) {
+        row.append(element('p', `Recorded royalty · ${sol(sale.paid)} · Current target · ${sol(sale.expected)}`));
+      }
+    } else {
+      row.append(element('p', sale === null ? 'Last sale could not be verified' : 'Last sale check pending', 'muted'));
+    }
+  }
   if (fee.payment) row.append(element('small', 'Payment'), addressLink(fee.payment, 'tx'));
 
   const editor = element('details');
@@ -273,7 +348,7 @@ async function showFees(discord) {
   const dialog = $('feeDialog');
   $('feeHeading').textContent = `Solarian fees · ${discord}`;
   $('feeFeedback').textContent = 'Loading fees…';
-  $('feeRows').replaceChildren();
+  $('feeRows')?.replaceChildren();
   dialog.showModal();
   try {
     const data = await request('/api/admin/fees/' + discord);
@@ -291,13 +366,50 @@ async function showFees(discord) {
   }
 }
 
-$('closeFees').onclick = () => $('feeDialog').close();
+$('closeFees')?.addEventListener('click', () => $('feeDialog').close());
+
+function renderRoleAccess(access) {
+  const rows = Object.entries(access).filter(([, grant]) => grant.expiresAt > Date.now()).map(([mint, grant]) => {
+    const row = element('tr');
+    const remove = element('button', 'Remove', 'secondary');
+    remove.onclick = () => saveRoleAccess({ mint, type: 'remove' });
+    row.append(element('td', mint), element('td', grant.wallet), element('td', grant.type),
+      element('td', date(grant.expiresAt)), element('td'));
+    row.lastChild.append(remove);
+    return row;
+  });
+  $('roleRows').replaceChildren(...rows);
+}
+
+async function saveRoleAccess(body) {
+  const version = sessionVersion;
+  $('roleFeedback').textContent = 'Saving…';
+  try {
+    const result = await request('/api/admin/role-access', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    if (version !== sessionVersion) return;
+    renderRoleAccess(result.roleAccess);
+    $('roleFeedback').textContent = body.type === 'remove' ? 'Access removed.' : 'Access saved.';
+  } catch (error) {
+    if (version === sessionVersion) $('roleFeedback').textContent = error.message;
+  }
+}
+
+if (!oxen) $('roleAccessForm').onsubmit = event => {
+  event.preventDefault();
+  saveRoleAccess({
+    mint: $('roleMint').value.trim(), wallet: $('roleWallet').value.trim(),
+    type: $('roleType').value, expiresAt: new Date($('roleExpiry').value).getTime(),
+  });
+};
 
 function renderOverview(data, refreshFeatures = true) {
   signedIn = true;
   $('login').hidden = true;
   $('dashboard').hidden = false;
   $('logout').hidden = false;
+  if (!savingAccess) renderAdminAccess(data.adminAccess);
   for (const key of ['accounts', 'wallets', 'holders', 'solarians', 'pending']) $(key).textContent = number(data.counts[key]);
   $('collection').textContent = `of ${number(data.counts.collection)} in collection`;
   $('updated').textContent = `Updated ${date(Date.now())}`;
@@ -305,7 +417,10 @@ function renderOverview(data, refreshFeatures = true) {
   renderUsers();
   renderMonitor(data.monitoring);
   if (refreshFeatures) renderFeatures(data.features);
-  renderMarketplace(data.marketplace);
+  if (!oxen) {
+    renderMarketplace(data.marketplace);
+    renderRoleAccess(data.roleAccess);
+  }
   const pending = data.pending.sort((a, b) => a.expiresAt - b.expiresAt);
   $('pendingCount').textContent = `${number(pending.length)} active`;
   const pendingRows = pending.map(item => {
@@ -389,7 +504,12 @@ async function loadSettings() {
     currentSettings = result.settings;
     settingsChoices = result.choices;
     renderSettings();
-    $('settingsFeedback').textContent = result.choices ? '' : 'Discord choices unavailable. Numeric settings can still be edited.';
+    if (oxen) {
+      const role = result.holderRole;
+      $('holderRole').textContent = 'Holder role: ' + (role.name || role.id || 'Unconfigured') +
+        (role.selectable === false ? ' · Check bot permissions' : '');
+    }
+    $('settingsFeedback').textContent = oxen || result.choices ? '' : 'Discord choices unavailable. Numeric settings can still be edited.';
   } catch (error) {
     if (version === sessionVersion) $('settingsFeedback').textContent = error.message;
   } finally { loadingSettings = false; $('reloadSettings').disabled = false; }
@@ -484,7 +604,16 @@ function renderOperations(data) {
       element('td', date(command.requestedAt)), element('td', command.completedAt ? (command.outcome === 'wallet unlinked' ? 'Wallet unlinked' : 'Completed') + ' · ' + date(command.completedAt) : 'Queued / running'));
     return row;
   });
-  const market = data.marketplace;
+  if (!oxen) renderMarketplaceHistory(data.marketplace);
+  rows('auditRows', data.audit, 4, 'No administrator actions recorded.', entry => {
+    const row = element('tr');
+    row.append(element('td', date(entry.at)), element('td', entry.actor, 'mono'), element('td', operationLabels[entry.action] || entry.action),
+      element('td', JSON.stringify(entry.details), 'audit-details'));
+    return row;
+  });
+}
+
+function renderMarketplaceHistory(market) {
   $('marketplaceQueue').textContent = number(market.pendingDecode) + ' awaiting decoding · ' + number(market.retryingDecode) + ' retrying decode · ' + number(market.pendingDelivery) + ' pending delivery';
   rows('marketplaceRows', market.entries, 4, 'No recorded marketplace events.', entry => {
     const row = element('tr');
@@ -494,12 +623,7 @@ function renderOperations(data) {
       element('td', entry.delivery === 'skipped' ? 'Skipped' : entry.sentAt ? 'Processed ' + date(entry.sentAt) : entry.retryAt ? 'Retrying ' + date(entry.retryAt) : 'Queued'));
     return row;
   });
-  rows('auditRows', data.audit, 4, 'No administrator actions recorded.', entry => {
-    const row = element('tr');
-    row.append(element('td', date(entry.at)), element('td', entry.actor, 'mono'), element('td', operationLabels[entry.action] || entry.action),
-      element('td', JSON.stringify(entry.details), 'audit-details'));
-    return row;
-  });
+
 }
 
 async function loadOperations() {
@@ -561,7 +685,7 @@ $('logout').addEventListener('click', async () => {
   try { await request('/api/admin/logout', { method: 'POST' }); showLogin('Signed out.'); }
   catch (error) { $('updated').textContent = error.message; }
 });
-$('royaltyForm').addEventListener('submit', async event => {
+$('royaltyForm')?.addEventListener('submit', async event => {
   event.preventDefault();
   const version = sessionVersion;
   $('checkRoyalty').disabled = true;

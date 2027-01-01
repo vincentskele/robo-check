@@ -1,7 +1,15 @@
 const { spawn } = require('child_process');
 const path = require('path');
 
-const services = ['server.js', 'listener.js', 'bot.js', 'generateHolders.js'];
+require('dotenv').config();
+const services = ['server.js', 'listener.js'];
+if (process.env.COLLECTION === 'oxen') {
+  if (!process.env.SOLANA_RPC_URL) throw new Error('Oxen requires its own SOLANA_RPC_URL.');
+  if (process.env.OXEN_MINTLIST_COMPLETE === 'true') services.push('generateHolders.js');
+  if (process.env.HOLDER_ROLE_ID && services.includes('generateHolders.js')) services.push('bot.js');
+} else {
+  services.push('bot.js', 'generateHolders.js');
+}
 const children = new Map();
 let stopping = false;
 

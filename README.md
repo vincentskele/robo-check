@@ -1,4 +1,22 @@
-# Robo-Check
+# Robo-Check for Oxen
+
+The `oxen` branch tracks the deployment at [oxen.solarians.world](https://oxen.solarians.world). Use a separate checkout and runtime directory for Oxen. The production PM2 process is `robo-check-oxen`.
+
+## Oxen configuration
+
+Use Node.js 22.5 or newer and run `npm ci`. Create a private `.env` with the following settings before running `npm start`.
+
+- Set `COLLECTION=oxen` and `OXEN_MINTLIST_COMPLETE=true` to enable ownership checks against `src/data/oxen-mintlist.json`. The scanner uses Helius DAS for Metaplex Core assets and refreshes ownership at least every five minutes by default.
+- Set `SOLANA_RPC_URL` to the dedicated Helius endpoint. Use a separate random `DISCORD_ACCOUNT_TOKEN_SECRET` for this instance.
+- Set `BASE_URL=https://oxen.solarians.world` and register `https://oxen.solarians.world/auth/discord/callback` with Discord. Supply `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `CLIENT_ID` and `TOKEN` for the Discord application.
+- Configure `GUILD_ID`, `HOLDER_ROLE_ID` and `OXEN_ADMIN_DISCORD_ID` for the server, the holder role and the dashboard operator. The operator and current server owner manage access at `/admin`. The bot needs Manage Roles and a role above the holder role.
+- Set `PORT=3015`, `LISTENER_PORT=4015`, `API_BASE_URL=http://127.0.0.1:3015` and `WEBSOCKET_URL=ws://127.0.0.1:4015` for the existing VPS layout.
+
+## Updating Oxen
+
+Run `npm test` before pushing to `origin/oxen`. Deploy the reviewed commit to the Oxen directory and restart `robo-check-oxen` when server code changes. Preserve the private environment and runtime records, including the admin list and role grants. Only the collection mint lists belong in Git under `src/data`.
+
+## Solarians configuration
 
 Robo-Check links a Solana wallet to a Discord account after a small, exact SOL transfer from the wallet to itself. The amount stays in the wallet and the user pays the network fee. It scans linked wallets for Solarians, publishes the holders page, and updates Discord roles.
 

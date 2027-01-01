@@ -1,5 +1,6 @@
 require('dotenv').config(); // Load environment variables
-const fees = require('./solarianFees');
+const oxen = process.env.COLLECTION === 'oxen';
+const fees = oxen ? null : require('./solarianFees');
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
@@ -9,9 +10,11 @@ const { createAdminAccess } = require('./adminAccess');
 const { checkRoyalty, parseSalePrice } = require('./royalties');
 const { MarketplaceInbox, marketplaceSignatures, marketplaceWebhookAuth, validWebhookAuth } = require('./marketplaceInbox');
 const { featureEnabled, listFeatures, setFeature, marketplaceEnabled } = require('./featureSettings');
-const { readState, setting, listSettings, validateSettings, saveSettings, recordAudit, enqueueCommand } = require('./adminSettings');
+const { readState, setting, listSettings, validateSettings, saveSettings, recordAudit, updateAdminList, enqueueCommand } = require('./adminSettings');
 const { discordOptions } = require('./adminDiscord');
-const { solariansMintList } = require('./data/solarians-mintlist.json');
+const collectionMints = oxen
+    ? require('./data/oxen-mintlist.json')
+    : require('./data/solarians-mintlist.json').solariansMintList;
 const { writeJsonAtomic, withFileLock } = require('./atomicJson');
 const {
     dataDir,
@@ -63,6 +66,36 @@ function adminCookieOptions() {
     return { httpOnly: true, sameSite: 'lax', secure: getServerOrigin().startsWith('https://'), path: '/api/admin' };
 }
 
+let ownerLookup;
+let ownerExpiresAt = 0;
+
+async function getOxenOwner() {
+    const response = await fetch(`https://discord.com/api/v10/guilds/${process.env.GUILD_ID}`, {
+        headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` }, signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error('Cannot verify server owner.');
+    const { owner_id: ownerId } = await response.json();
+    if (!/^\d{17,20}$/.test(ownerId)) throw new Error('Invalid server owner.');
+    return ownerId;
+}
+
+async function oxenAdminAccess(discordId) {
+    const operatorId = process.env.OXEN_ADMIN_DISCORD_ID;
+    if (!/^\d{17,20}$/.test(operatorId)) throw new Error('Invalid administrator configuration.');
+    if (Date.now() >= ownerExpiresAt) {
+        ownerExpiresAt = Date.now() + 30000;
+        ownerLookup = getOxenOwner().catch(error => {
+            ownerExpiresAt = 0;
+            throw error;
+        });
+    }
+    const ownerId = await ownerLookup;
+    const managers = [...new Set([ownerId, operatorId])];
+    const ids = (readState().adminIds || []).filter(id => !managers.includes(id));
+    if (managers.includes(discordId)) return { managers, ids };
+    return ids.includes(discordId) ? {} : null;
+}
+
 async function requireAdmin(req, res, next) {
     let payload;
     try {
@@ -73,7 +106,10 @@ async function requireAdmin(req, res, next) {
         return res.status(401).json({ error: 'Discord login required.' });
     }
     try {
-        if (!await isAdmin(normalizeDiscordId(payload.discordId))) return res.status(403).json({ error: 'Administrator access required.' });
+        const id = normalizeDiscordId(payload.discordId);
+        const access = oxen ? await oxenAdminAccess(id) : await isAdmin(id);
+        if (!access) return res.status(403).json({ error: 'Administrator access required.' });
+        if (oxen) req.adminAccess = access;
         req.accountAuth = payload;
         next();
     } catch {
@@ -161,7 +197,7 @@ function getHolderByDiscordId(discordId) {
     return readHolders().find((entry) => normalizeDiscordId(entry?.discordId) === normalizedDiscordId) || null;
 }
 
-const feeDb = fees.openFees();
+const feeDb = fees?.openFees();
 
 function buildAccountResponse(discordId) {
     const normalizedDiscordId = normalizeDiscordId(discordId);
@@ -178,7 +214,7 @@ function buildAccountResponse(discordId) {
         primaryWalletAddress: account?.primaryWalletAddress || holder?.walletAddress || null,
         wallets: wallets.map(wallet => {
             const scanned = scannedWallets.find(entry => entry.walletAddress === wallet.walletAddress && entry.verifiedAt === wallet.verifiedAt);
-            return { ...wallet, solarians: Array.isArray(scanned?.solarians) ? scanned.solarians.map(token => ({
+            return { ...wallet, solarians: Array.isArray(scanned?.solarians) ? scanned.solarians.map(token => oxen ? token : ({
                 ...token, fees: fees.feeFor(feeDb, normalizedDiscordId, wallet.walletAddress, token.mint),
             })) : null };
         }),
@@ -190,6 +226,10 @@ function buildAccountResponse(discordId) {
 // before acknowledging the batch; the Discord bot decodes and posts them.
 const marketplaceInbox = new MarketplaceInbox(path.join(dataDir, 'marketplace-inbox.json'));
 const webhookAuth = marketplaceWebhookAuth(ACCOUNT_TOKEN_SECRET);
+if (oxen) {
+    app.use(['/api/admin/royalty-check', '/api/marketplace', '/api/account/fees',
+        '/tx', '/holders', '/holders.html', '/api/holders'], (req, res) => res.sendStatus(404));
+}
 app.post('/api/marketplace/webhook', (req, res, next) => {
     if (!validWebhookAuth(req.headers.authorization, webhookAuth)) return res.sendStatus(401);
     next();
@@ -219,7 +259,7 @@ app.use((req, res, next) => {
 app.use((req, res, next) => {
     res.setHeader(
         'Content-Security-Policy',
-        "default-src 'self'; img-src 'self' data: https://arweave.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'"
+        "default-src 'self'; img-src 'self' data: https://arweave.net https://cdn.helius-rpc.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'"
     );
     next();
 });
@@ -231,6 +271,30 @@ app.get('/tx/:signature', require('./transactionPage'));
 app.get(['/holders', '/holders.html'], (req, res) => {
     res.redirect('https://volt.solarians.world/verified-holders');
 });
+if (oxen) {
+    const adminPage = fs.readFileSync(path.join(publicPath, 'admin.html'), 'utf8')
+        .replace('<body>', '<body class="oxen">')
+        .replace('Robo-Check | Administration', 'Oxen | Robo-Check Administration')
+        .replace('ROBO-CHECK <small>', 'ROBO-CHECK <small>Oxen · ')
+        .replace('<a href="/holders">Holders</a>', '')
+        .replace(/<!-- solarians -->[\s\S]*?<!-- \/solarians -->/g, '')
+        .replaceAll('Solarians', 'Oxen')
+        .replace('Choose Discord channels and roles, and adjust polling and reconciliation intervals. Saved changes apply automatically. Changing a managed role removes its previous assignments during reconciliation.',
+            'Adjust polling and reconciliation intervals. The bot manages the configured Oxen holder role.')
+        .replace('<div id="settingsFields"', '<p id="holderRole"></p><div id="settingsFields"');
+    app.get(['/admin', '/admin.html'], (req, res) => res.type('html').send(adminPage));
+    const page = fs.readFileSync(path.join(publicPath, 'index.html'), 'utf8')
+        .replace('<title>Robo-Check</title>', '<title>Oxen | Robo-Check</title>')
+        .replace('<body>', '<body class="oxen">')
+        .replace('<div class="brand-row">', `<div class="oxen-stamp" aria-label="Oxen">
+    <span aria-hidden="true">OX</span>
+  </div>
+  <div class="brand-row">`)
+        .replace(/<p class="top-link-row">.*<\/p>/, '<p class="top-link-row">Oxen verification by Solarians</p>')
+        .replace('© 2025 Robo-Check Verify', '© 2027 Robo-Check Verify')
+        .replace(/<p><a href="https:\/\/volt.*<\/p>/, '');
+    app.get(['/', '/index.html'], (req, res) => res.type('html').send(page));
+}
 app.use(express.static(publicPath));
 
 // ✅ Serve `index.html` as the default route
@@ -243,6 +307,9 @@ app.get('/admin', (req, res) => {
 });
 
 app.get('/auth/discord', (req, res) => {
+    if (oxen && (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET)) {
+        return res.status(503).send("Oxen Discord login is awaiting setup.");
+    }
     if (!DISCORD_CLIENT_ID) {
         return res.status(500).send("Discord client ID is not configured.");
     }
@@ -390,16 +457,16 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
         const statusFile = path.join(dataDir, 'holder-status.json');
         const monitoring = fs.existsSync(statusFile) ? JSON.parse(fs.readFileSync(statusFile, 'utf8')) : null;
         const marketplaceStatusFile = path.join(dataDir, 'marketplace-status.json');
-        const marketplace = fs.existsSync(marketplaceStatusFile) ? JSON.parse(fs.readFileSync(marketplaceStatusFile, 'utf8')) : null;
+        const marketplace = !oxen && fs.existsSync(marketplaceStatusFile) ? JSON.parse(fs.readFileSync(marketplaceStatusFile, 'utf8')) : null;
         res.json({
             counts: {
                 accounts: users.length, wallets: new Set(users.flatMap(user => user.wallets.map(wallet => wallet.walletAddress))).size,
                 holders: users.filter(user => user.tokenCount > 0).length,
                 solarians: new Set(holders.filter(holder => accounts.has(normalizeDiscordId(holder.discordId)))
                     .flatMap(holder => (holder.tokens || []).map(token => token.mint))).size,
-                collection: solariansMintList.length, pending: pending.length,
+                collection: collectionMints.length, pending: pending.length,
             },
-            monitoring, marketplace, features: listFeatures(), users, pending,
+            monitoring, ...(!oxen && { marketplace }), adminAccess: req.adminAccess, features: listFeatures(), users, pending,
         });
     } catch (error) {
         console.error('❌ Admin overview failed:', error.message);
@@ -427,6 +494,24 @@ function adminWrite(req, res, next) {
     next();
 }
 
+if (oxen) {
+    app.patch('/api/admin/administrators', requireAdmin, adminWrite, (req, res) => {
+        const { managers } = req.adminAccess;
+        if (!managers) return res.status(403).json({ error: 'Only the owner and operator can change access.' });
+        const { discordId, enabled } = req.body;
+        if (typeof discordId !== 'string' || !/^\d{17,20}$/.test(discordId) || typeof enabled !== 'boolean') {
+            return res.status(400).json({ error: 'Enter a valid Discord user ID.' });
+        }
+        if (managers.includes(discordId)) return res.status(400).json({ error: 'This administrator has permanent access.' });
+        try {
+            const ids = updateAdminList(discordId, enabled, req.accountAuth.discordId);
+            res.json({ managers, ids: ids.filter(id => !managers.includes(id)) });
+        } catch {
+            res.status(500).json({ error: 'Unable to save administrator access.' });
+        }
+    });
+}
+
 function runtimeFile(name, fallback) {
     const file = path.join(dataDir, name);
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : fallback;
@@ -437,6 +522,11 @@ app.get('/api/admin/settings', requireAdmin, async (req, res) => {
         const settings = listSettings();
         let choices = null;
         try { choices = await discordOptions(); } catch { /* Numeric settings remain available. */ }
+        if (oxen) {
+            const id = process.env.HOLDER_ROLE_ID;
+            const role = choices?.roles.find(item => item.id === id);
+            return res.json({ settings, holderRole: { id, name: role?.name, selectable: role?.selectable } });
+        }
         res.json({ settings, choices });
     } catch { res.status(500).json({ error: 'Unable to read settings.' }); }
 });
@@ -463,13 +553,13 @@ app.patch('/api/admin/settings', requireAdmin, adminWrite, async (req, res) => {
 app.get('/api/admin/operations', requireAdmin, (req, res) => {
     try {
         const state = readState();
-        const outbox = runtimeFile('marketplace-outbox.json', []);
-        const inbox = runtimeFile('marketplace-inbox.json', []);
+        const outbox = oxen ? [] : runtimeFile('marketplace-outbox.json', []);
+        const inbox = oxen ? [] : runtimeFile('marketplace-inbox.json', []);
         res.json({
-            services: { server: { updatedAt: Date.now(), healthy: true }, listener: runtimeFile('listener-status.json', null), bot: runtimeFile('bot-status.json', null), holders: runtimeFile('holder-status.json', null), marketplace: runtimeFile('marketplace-status.json', null) },
+            services: { server: { updatedAt: Date.now(), healthy: true }, listener: runtimeFile('listener-status.json', null), bot: runtimeFile('bot-status.json', null), holders: runtimeFile('holder-status.json', null), ...(!oxen && { marketplace: runtimeFile('marketplace-status.json', null) }) },
             configuration: { rpcConfigured: Boolean(process.env.SOLANA_RPC_URL), discordConfigured: Boolean(DISCORD_BOT_TOKEN && DISCORD_CLIENT_ID && DISCORD_CLIENT_SECRET), publicHttps: getServerOrigin().startsWith('https://'), explicitAdminAllowlist: Boolean(process.env.ADMIN_DISCORD_IDS) },
             commands: state.commands.slice(-30).reverse(), audit: state.audit.slice(-100).reverse(),
-            marketplace: { pendingDecode: inbox.filter(entry => !entry.processedAt).length, retryingDecode: inbox.filter(entry => !entry.processedAt && entry.attempts).length, pendingDelivery: outbox.filter(entry => !entry.sentAt).length, entries: outbox.slice(-100).reverse().map(({event, sentAt, retryAt, delivery}) => ({ type: event.type, marketplace: event.marketplace, signature: event.signature, mint: event.mint, receivedAt: event.receivedAt, sentAt, retryAt, delivery })) },
+            ...(!oxen && { marketplace: { pendingDecode: inbox.filter(entry => !entry.processedAt).length, retryingDecode: inbox.filter(entry => !entry.processedAt && entry.attempts).length, pendingDelivery: outbox.filter(entry => !entry.sentAt).length, entries: outbox.slice(-100).reverse().map(({event, sentAt, retryAt, delivery}) => ({ type: event.type, marketplace: event.marketplace, signature: event.signature, mint: event.mint, receivedAt: event.receivedAt, sentAt, retryAt, delivery })) } }),
         });
     } catch { res.status(500).json({ error: 'Unable to read operations.' }); }
 });
@@ -671,73 +761,18 @@ app.post('/payment-request', (req, res) => {
     }
 });
 
-function feeAccount(discord) {
-    if (!/^\d{17,20}$/.test(discord) || !getAccountByDiscordId(discord)) return null;
-    return buildAccountResponse(discord);
-}
-
-app.post('/api/fees/lookup', (req, res) => {
-    const account = feeAccount(String(req.body?.discordId || '').trim());
-    if (!account) return res.status(404).json({ error: 'No linked wallets found for that Discord ID.' });
-    res.json({ wallets: account.wallets.map(wallet => ({
-        solarians: wallet.solarians?.map(({ mint, name, image, title, fees }) => ({ mint, name, image, title, fees })) ?? null,
-    })) });
-});
-
-async function startPayment(req, res) {
+app.post('/api/account/fees/:mint', requireDiscordAccountAuth, async (req, res) => {
     try {
-        const discord = req.accountAuth?.discordId || String(req.body?.discordId || '').trim();
-        if (!/^\d{17,20}$/.test(discord)) return res.status(400).json({ error: 'Enter a valid Discord ID.' });
+        const discord = req.accountAuth.discordId;
+        const slot = await fees.rpc('getSlot', [{ commitment: 'finalized' }]);
         const accounts = buildVerifiedAccountIndex(readVerifiedEntries());
         const holding = fees.holdings(accounts).find(item => item.discord === discord && item.mint === req.params.mint);
         if (!holding) return res.status(404).json({ error: 'Solarian unavailable.' });
-        const current = fees.feeFor(feeDb, discord, holding.owner, holding.mint);
-        if (current.status === 'pending') return res.json(current);
-        if (current.status !== 'unpaid') return res.status(409).json({ error: 'Refresh your wallet to see the current fee status.' });
-        const slot = await fees.rpc('getSlot', [{ commitment: 'finalized' }]);
-        const latest = fees.holdings(buildVerifiedAccountIndex(readVerifiedEntries())).find(item =>
-            item.discord === discord && item.mint === holding.mint && item.owner === holding.owner);
-        if (!latest) return res.status(409).json({ error: 'Wallet holdings changed. Check again.' });
-        const fee = fees.requestPayment(feeDb, latest, slot);
+        const fee = fees.requestPayment(feeDb, holding, slot);
         if (fee.status !== 'pending') return res.status(409).json({ error: 'Refresh your wallet to see the current fee status.' });
         res.json(fee);
     } catch {
         res.status(503).json({ error: 'Unable to start payment. Try again later.' });
-    }
-}
-
-app.post('/api/fees/pay/:mint', startPayment);
-app.post('/api/account/fees/:mint', requireDiscordAccountAuth, startPayment);
-
-app.get('/api/admin/fees/:discordId', requireAdmin, (req, res) => {
-    const discord = req.params.discordId;
-    const account = feeAccount(discord);
-    if (!account) return res.status(404).json({ error: 'Account unavailable.' });
-    res.json({ wallets: account.wallets.map(wallet => ({
-        walletAddress: wallet.walletAddress,
-        solarians: wallet.solarians?.map(token => ({
-            ...token, fees: fees.adminFee(feeDb, { discord, owner: wallet.walletAddress, mint: token.mint }),
-        })) ?? null,
-    })) });
-});
-
-app.put('/api/admin/fees/:discordId/:mint', requireAdmin, adminWrite, (req, res) => {
-    const { discordId: discord, mint } = req.params;
-    const holding = fees.holdings(buildVerifiedAccountIndex(readVerifiedEntries())).find(item =>
-        item.discord === discord && item.mint === mint);
-    if (!holding) return res.status(404).json({ error: 'Solarian unavailable for this account.' });
-    const actor = req.accountAuth.discordId;
-    try {
-        const before = fees.adminFee(feeDb, holding);
-        const amount = ['unpaid', 'paid'].includes(req.body.status) ? parseSalePrice(req.body.amount)?.toString() ?? null : null;
-        const fee = fees.setFee(feeDb, holding, { ...req.body, amount }, actor);
-        recordAudit(actor, 'Solarian fees changed', {
-            discordId: discord, mint, previous: before.status, status: req.body.status,
-            amount, reason: req.body.reason.trim(),
-        });
-        res.json(fee);
-    } catch (error) {
-        res.status(400).json({ error: error.message });
     }
 });
 
@@ -796,7 +831,7 @@ app.delete('/api/account/wallet/:walletAddress', requireDiscordAccountAuth, (req
 });
 
 // ✅ Start the Server
-app.listen(PORT, () => {
-    fees.startFees(feeDb);
+app.listen(PORT, oxen ? '127.0.0.1' : undefined, () => {
+    fees?.startFees(feeDb);
     console.log(`🚀 Server running on http://localhost:${PORT}`);
 });

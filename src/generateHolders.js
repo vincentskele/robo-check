@@ -17,10 +17,13 @@ const {
   readWalletHoldings,
 } = require('./accountStore');
 
-const { solariansMintList } = require('./data/solarians-mintlist.json');
-const solarianMints = new Set(solariansMintList);
-if (!solarianMints.size) throw new Error('Solarians mint list is empty.');
-console.log(`✅ Loaded ${solarianMints.size} solarian mint(s)`);
+const oxen = process.env.COLLECTION === 'oxen';
+const collectionMints = oxen
+  ? require('./data/oxen-mintlist.json')
+  : require('./data/solarians-mintlist.json').solariansMintList;
+const solarianMints = new Set(collectionMints);
+if (!solarianMints.size) throw new Error('Collection mint list is empty.');
+console.log(`✅ Loaded ${solarianMints.size} collection mint(s)`);
 
 const rpcUrl = process.env.SOLANA_RPC_URL || clusterApiUrl('mainnet-beta');
 const connection = new Connection(rpcUrl, {
@@ -44,7 +47,7 @@ let lastScanMethod = null;
 let lastScanFailed = false;
 let lastStatusWrite = 0;
 let phase = 'starting';
-const monitor = new HolderSubscriptions(rpcUrl, solarianMints, wallet => {
+const monitor = oxen ? null : new HolderSubscriptions(rpcUrl, solarianMints, wallet => {
   // Keep the first event's deadline so an active wallet cannot postpone its
   // check indefinitely. A notification during a read queues another check.
   if (!pendingChecks.has(wallet)) pendingChecks.set(wallet, Date.now() + eventDelayMs);
@@ -63,6 +66,7 @@ function walletSignature(account) {
 }
 
 function readMetadata() {
+  if (oxen) return {};
   return JSON.parse(fs.readFileSync(path.join(dataDir, 'metadata.json'), 'utf8'));
 }
 
@@ -110,6 +114,29 @@ async function getAssetBatch(ids) {
   return result;
 }
 
+// Metaplex Core assets have no SPL token accounts. Read the entire mint list
+// once per scan and share the validated ownership snapshot across wallets.
+async function getOxenOwnership(metadata) {
+  const owners = new Map();
+  const mints = [...solarianMints];
+  for (let index = 0; index < mints.length; index += batchSize) {
+    const assets = await getAssetBatch(mints.slice(index, index + batchSize));
+    for (const asset of assets) {
+      if (asset.burnt) continue;
+      const image = asset.content?.links?.image;
+      const trustedImage = typeof image === 'string' && /^https:\/\/(?:f2|gateway)\.pinit\.io\//.test(image);
+      metadata[asset.id] = {
+        name: asset.content?.metadata?.name || 'Oxen',
+        image: trustedImage ? 'https://cdn.helius-rpc.com/cdn-cgi/image/width=256,format=auto/' + image : null,
+      };
+      const owner = asset.ownership.owner;
+      if (!owners.has(owner)) owners.set(owner, []);
+      owners.get(owner).push(asset.id);
+    }
+  }
+  return owners;
+}
+
 function buildHolder(account, walletTokens, metadata) {
   const mints = new Set(account.wallets.flatMap(wallet => walletTokens.get(wallet.walletAddress)));
   if (!mints.size) return null;
@@ -134,7 +161,7 @@ function buildWalletHoldings(account, walletTokens, metadata) {
         const attributes = Array.isArray(details.attributes) ? details.attributes : [];
         return {
           mint,
-          name: details.name || 'Solarian',
+          name: details.name || (oxen ? 'Oxen' : 'Solarian'),
           image: details.image || null,
           title: attributes.find(attribute => String(attribute?.trait_type).toLowerCase() === 'title')?.value || null,
         };
@@ -149,17 +176,18 @@ function publishAccountSnapshot(file, records, previous) {
 }
 
 function syncWallets(accounts) {
-  monitor.setEnabled(featureEnabled('liveHolderMonitoring'));
+  monitor?.setEnabled(featureEnabled('liveHolderMonitoring'));
   const wallets = new Set([...accounts.values()].flatMap(account => account.wallets.map(wallet => wallet.walletAddress)));
   for (const wallet of pendingChecks.keys()) if (!wallets.has(wallet)) pendingChecks.delete(wallet);
   for (const wallet of cachedWalletTokens.keys()) if (!wallets.has(wallet)) cachedWalletTokens.delete(wallet);
-  monitor.setWallets(wallets);
+  monitor?.setWallets(wallets);
   return wallets;
 }
 
 // Only this process writes holders.json. Prioritize new links and wallet events,
 // even while a full scan is running. Publish only complete account results.
 async function refreshPriorityAccounts(priorityResults = new Map(), metadata) {
+  let ownership;
   const accounts = readAccounts();
   syncWallets(accounts);
   const ids = new Set([...accounts.keys(), ...knownAccounts.keys()]);
@@ -175,7 +203,12 @@ async function refreshPriorityAccounts(priorityResults = new Map(), metadata) {
       const results = new Map();
       for (const wallet of toCheck) {
         pendingChecks.delete(wallet);
-        results.set(wallet, await getTokenAccounts(wallet));
+        if (oxen) {
+          ownership ||= await getOxenOwnership(metadata ||= readMetadata());
+          results.set(wallet, ownership.get(wallet) || []);
+        } else {
+          results.set(wallet, await getTokenAccounts(wallet));
+        }
       }
       // A wallet might have been unlinked or relinked while RPC calls ran.
       const latestAccount = readAccounts().get(id);
@@ -207,7 +240,7 @@ async function refreshPriorityAccounts(priorityResults = new Map(), metadata) {
       console.error('❌ Priority holder check failed; retrying:', error.message);
     }
   }
-  monitor.sync();
+  monitor?.sync();
   if (phase === 'full_scan') publishMonitorStatus();
 }
 
@@ -219,10 +252,13 @@ async function generateHoldersList() {
   const walletTokens = new Map();
   const priorityResults = new Map();
   const checkPriority = () => refreshPriorityAccounts(priorityResults, metadata);
-  await checkPriority();
+  if (!oxen) await checkPriority();
 
-  const scanCollection = supportsDas && wallets.size > batchCreditCost;
-  if (scanCollection) {
+  const scanCollection = oxen || (supportsDas && wallets.size > batchCreditCost);
+  if (oxen) {
+    const ownership = wallets.size ? await getOxenOwnership(metadata) : new Map();
+    for (const wallet of wallets) walletTokens.set(wallet, ownership.get(wallet) || []);
+  } else if (scanCollection) {
     console.log(`🔎 Scanning collection in batches for ${wallets.size} linked wallets.`);
     for (const wallet of wallets) walletTokens.set(wallet, []);
     const mints = [...solarianMints];
@@ -273,9 +309,9 @@ async function generateHoldersList() {
   for (const [wallet, mints] of walletTokens) {
     if (!latestWallets.has(wallet)) continue;
     cachedWalletTokens.set(wallet, mints);
-    if (scanCollection && !priorityResults.has(wallet)) monitor.setTokenAccounts(wallet, mints);
+    if (scanCollection && !priorityResults.has(wallet)) monitor?.setTokenAccounts(wallet, mints);
   }
-  monitor.sync();
+  monitor?.sync();
   for (const [id, signature] of completedAccounts) {
     knownAccounts.set(id, signature);
     retryAfter.delete(id);
@@ -296,16 +332,24 @@ let running = false;
 let lastFullScan = 0;
 let fullScanRetryAfter = 0;
 
+function scanIntervalMs() {
+  const interval = setting('GENERATE_HOLDERS_INTERVAL');
+  if (oxen) return featureEnabled('liveHolderMonitoring') ? Math.min(interval, 300000) : interval;
+  return monitor.healthy ? interval : Math.min(interval, 900000);
+}
+
 function publishMonitorStatus(force = false) {
   const now = Date.now();
   const intervalMs = setting('GENERATE_HOLDERS_INTERVAL');
-  const fallbackIntervalMs = Math.min(intervalMs, 900000);
+  const fallbackIntervalMs = oxen ? scanIntervalMs() : Math.min(intervalMs, 900000);
   if (!force && now - lastStatusWrite < 10000) return;
   try {
     writeJsonAtomic(path.join(dataDir, 'holder-status.json'), {
       updatedAt: now, phase, lastFullScan: lastFullScan || null, lastPriorityCheck: lastPriorityCheck || null,
       lastScanMethod, lastScanFailed, pendingWalletChecks: pendingChecks.size, retryingAccounts: retryAfter.size,
-      scanIntervalMs: intervalMs, fallbackIntervalMs, subscriptions: monitor.status(),
+      scanIntervalMs: intervalMs, fallbackIntervalMs, subscriptions: monitor?.status() || {
+        enabled: false, healthy: false, activeSubscriptions: 0, connectedSockets: 0,
+      },
     });
     lastStatusWrite = now;
   } catch (error) {
@@ -317,10 +361,9 @@ async function runHolderChecks() {
   if (running) return;
   running = true;
   try {
-    monitor.setEnabled(featureEnabled('liveHolderMonitoring'));
+    monitor?.setEnabled(featureEnabled('liveHolderMonitoring'));
     const now = Date.now();
-    const intervalMs = setting('GENERATE_HOLDERS_INTERVAL');
-    const scanInterval = monitor.healthy ? intervalMs : Math.min(intervalMs, 900000);
+    const scanInterval = scanIntervalMs();
     const commands = readState().commands.filter(command => !command.completedAt);
     const scans = commands.filter(command => command.type === 'holderScan');
     const checks = commands.filter(command => command.type === 'walletCheck');

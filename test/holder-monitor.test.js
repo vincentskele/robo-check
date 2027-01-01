@@ -49,7 +49,8 @@ async function mockRpc() {
       batches.push(request.params.ids);
       answer.result = request.params.ids.map(id => {
         const owner = [...holdings].find(([, tokens]) => tokens.some(token => token.mint === id))?.[0];
-        return { id, burnt: !owner, ownership: { owner: owner || null } };
+        return { id, burnt: !owner, ownership: { owner: owner || null },
+          content: { metadata: { name: 'Ox #1' }, links: { image: 'https://f2.pinit.io/ox.png' } } };
       });
     } else if (request.method === 'getTokenAccountsByOwner') {
       const wallet = request.params[0];
@@ -133,7 +134,7 @@ async function mockRpc() {
   };
 }
 
-function fixture(rpc, entries, das = false) {
+function fixture(rpc, entries, das = false, collection) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-check-holders-'));
   const file = path.join(dataDir, 'holders.json');
   const verifiedFile = path.join(dataDir, 'verified.json');
@@ -151,7 +152,7 @@ function fixture(rpc, entries, das = false) {
   }
   const child = spawn(process.execPath, args, {
     cwd: path.resolve(__dirname, '..'),
-    env: { ...process.env, SOLANA_RPC_URL: url, ROBO_CHECK_DATA_DIR: dataDir, GENERATE_HOLDERS_INTERVAL: '3600000', HOLDER_RPC_DELAY_MS: '0' },
+    env: { ...process.env, COLLECTION: collection || '', SOLANA_RPC_URL: url, ROBO_CHECK_DATA_DIR: dataDir, GENERATE_HOLDERS_INTERVAL: '3600000', HOLDER_RPC_DELAY_MS: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let logs = '';
@@ -359,6 +360,26 @@ test('large wallet sets retain the 9,900-mint DAS batch path and catch transfers
   } catch (error) {
     console.error(scanner.logs);
     throw error;
+  } finally {
+    await scanner.close();
+    await rpc.close();
+  }
+});
+
+
+test('Oxen reads Core ownership and thumbnail metadata without SPL accounts', async () => {
+  const rpc = await mockRpc();
+  const wallet = address();
+  const mint = require('../src/data/oxen-mintlist.json')[0];
+  rpc.holdings.set(wallet, [owned(mint)]);
+  const scanner = fixture(rpc, [entry(wallet, '1')], false, 'oxen');
+  try {
+    await eventually(() => tokensOf(scanner, '1').length === 1, 'Oxen collection scan');
+    const [token] = walletSolarians(scanner, '1', wallet);
+    assert.equal(token.mint, mint);
+    assert.equal(token.name, 'Ox #1');
+    assert.equal(token.image, 'https://cdn.helius-rpc.com/cdn-cgi/image/width=256,format=auto/https://f2.pinit.io/ox.png');
+    assert.deepEqual(rpc.requests, []);
   } finally {
     await scanner.close();
     await rpc.close();
