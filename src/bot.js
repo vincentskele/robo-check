@@ -174,14 +174,7 @@ async function updateRoles(discordIds) {
 // Detect role-relevant changes when the listener or holder scanner publishes data.
 // Comparing the persisted snapshots also recovers from a missed WebSocket message.
 function paidHolders() {
-  const eligible = fees.eligibleMints(feeDb, buildVerifiedAccountIndex(readVerifiedEntries()));
-  const holders = new Map();
-  for (const holder of readHolders()) {
-    const id = String(holder.discordId);
-    const tokens = (holder.tokens || []).filter(token => eligible.get(id)?.has(token.mint));
-    if (tokens.length) holders.set(id, { ...holder, tokens });
-  }
-  return holders;
+  return fees.paidHolders(feeDb, buildVerifiedAccountIndex(readVerifiedEntries()), readHolders());
 }
 
 function readRoleState() {

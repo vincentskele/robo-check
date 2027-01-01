@@ -14,10 +14,16 @@ const {
   buildVerifiedAccountIndex,
   readVerifiedEntries,
   readHolders,
+  readJsonFile,
   readWalletHoldings,
 } = require('./accountStore');
 
 const { solariansMintList } = require('./data/solarians-mintlist.json');
+const fees = require('./solarianFees');
+const feeDb = fees.openFees();
+const scannedFile = path.join(dataDir, 'scanned-holders.json');
+let publishedFeeVersion;
+
 const solarianMints = new Set(solariansMintList);
 if (!solarianMints.size) throw new Error('Solarians mint list is empty.');
 console.log(`✅ Loaded ${solarianMints.size} solarian mint(s)`);
@@ -148,6 +154,24 @@ function publishAccountSnapshot(file, records, previous) {
   if (JSON.stringify(records) !== JSON.stringify(previous)) writeJsonAtomic(file, records);
 }
 
+// Keep the complete scan for later payments, including tokens awaiting an audit.
+// SQLite data_version detects commits from the payment service and admin dashboard.
+function refreshPaidHolders() {
+  const version = feeDb.prepare('PRAGMA data_version').get().data_version;
+  if (version === publishedFeeVersion) return;
+  // Preserve the previous scan during the first upgrade, even if RPC is unavailable.
+  if (!fs.existsSync(scannedFile)) writeJsonAtomic(scannedFile, readHolders());
+  const scanned = readJsonFile(scannedFile);
+  const paid = fees.paidHolders(feeDb, readAccounts(), scanned);
+  publishAccountSnapshot(holdersFile, [...paid.values()], readHolders());
+  publishedFeeVersion = version;
+}
+
+function publishScan(holders, previous) {
+  publishAccountSnapshot(scannedFile, holders, previous);
+  publishedFeeVersion = undefined;
+}
+
 function syncWallets(accounts) {
   monitor.setEnabled(featureEnabled('liveHolderMonitoring'));
   const wallets = new Set([...accounts.values()].flatMap(account => account.wallets.map(wallet => wallet.walletAddress)));
@@ -186,10 +210,10 @@ async function refreshPriorityAccounts(priorityResults = new Map(), metadata) {
       const holdings = previousWalletHoldings.filter(entry => String(entry.discordId) !== id);
       if (latestAccount) holdings.push(buildWalletHoldings(latestAccount, allResults, metadata));
       publishAccountSnapshot(walletHoldingsFile, holdings, previousWalletHoldings);
-      const previous = readHolders();
+      const previous = readJsonFile(scannedFile);
       const holders = previous.filter(entry => String(entry.discordId) !== id);
       if (holder) holders.push(holder);
-      publishAccountSnapshot(holdersFile, holders, previous);
+      publishScan(holders, previous);
       if (signature) knownAccounts.set(id, signature);
       else knownAccounts.delete(id);
       retryAfter.delete(id);
@@ -245,7 +269,7 @@ async function generateHoldersList() {
 
   for (const [wallet, mints] of priorityResults) walletTokens.set(wallet, mints);
   const latestAccounts = readAccounts();
-  const previousHolders = readHolders();
+  const previousHolders = readJsonFile(scannedFile);
   const previous = new Map(previousHolders.map(holder => [String(holder.discordId), holder]));
   const previousWalletHoldings = readWalletHoldings();
   const previousHoldings = new Map(previousWalletHoldings.map(entry => [String(entry.discordId), entry]));
@@ -268,7 +292,7 @@ async function generateHoldersList() {
   }
 
   publishAccountSnapshot(walletHoldingsFile, holdings, previousWalletHoldings);
-  publishAccountSnapshot(holdersFile, holders, previousHolders);
+  publishScan(holders, previousHolders);
   const latestWallets = syncWallets(latestAccounts);
   for (const [wallet, mints] of walletTokens) {
     if (!latestWallets.has(wallet)) continue;
@@ -285,7 +309,7 @@ async function generateHoldersList() {
 }
 
 // On restart, prioritize accounts verified since the last published snapshot.
-const lastPublished = fs.existsSync(holdersFile) ? fs.statSync(holdersFile).mtimeMs : 0;
+const lastPublished = fs.existsSync(scannedFile) ? fs.statSync(scannedFile).mtimeMs : 0;
 for (const [id, account] of readAccounts()) {
   if (!lastPublished || account.wallets.every(wallet => Number(wallet.verifiedAt) <= lastPublished)) {
     knownAccounts.set(id, walletSignature(account));
@@ -317,6 +341,7 @@ async function runHolderChecks() {
   if (running) return;
   running = true;
   try {
+    refreshPaidHolders();
     monitor.setEnabled(featureEnabled('liveHolderMonitoring'));
     const now = Date.now();
     const intervalMs = setting('GENERATE_HOLDERS_INTERVAL');
@@ -350,6 +375,7 @@ async function runHolderChecks() {
       phase = 'priority';
       await refreshPriorityAccounts();
     }
+    refreshPaidHolders();
     for (const command of checks) {
       if (linked.has(command.target) && !pendingChecks.has(command.target) && cachedWalletTokens.has(command.target)) completeCommand(command.id);
     }

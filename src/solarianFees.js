@@ -81,6 +81,17 @@ function eligibleMints(db, accounts) {
   return result;
 }
 
+function paidHolders(db, accounts, holders) {
+  const eligible = eligibleMints(db, accounts);
+  const result = new Map();
+  for (const holder of holders) {
+    const id = String(holder.discordId);
+    const tokens = (holder.tokens || []).filter(token => eligible.get(id)?.has(token.mint));
+    if (tokens.length) result.set(id, { ...holder, tokens });
+  }
+  return result;
+}
+
 function quote(audit) {
   if (audit.status === 'meets_target' && BigInt(audit.expectedLamports) > 0n) return { status: 'paid' };
   if (!['below_target', 'no_payout_observed'].includes(audit.status)) return { status: 'review' };
@@ -306,4 +317,4 @@ function startFees(db) {
   run();
 }
 
-module.exports = { adminFee, setFee, inspectBatch, file, openFees, holdings, feeFor, eligibleMints, quote, saveAudit, requestPayment, matchPayment, startFees, rpc };
+module.exports = { adminFee, setFee, inspectBatch, file, openFees, holdings, feeFor, eligibleMints, paidHolders, quote, saveAudit, requestPayment, matchPayment, startFees, rpc };

@@ -21,6 +21,9 @@ Runtime data lives in `src/data/verified.json`, `src/data/tokens.json`, and `src
 
 ## Verified holders
 
+Run the Solarian scanner with `node --experimental-sqlite src/generateHolders.js` on Node versions that require the SQLite flag. The scanner keeps complete ownership records in `scanned-holders.json` and publishes paid Solarians to `holders.json` for Volt. It checks for fee changes every two seconds between scans. Back up both files and `wallet-holdings.json` with the fee database. If you use a custom data directory, point Volt's `ROBO_CHECK_HOLDERS_PATH` to that directory's `holders.json`.
+
+
 `/holders` redirects to the Volt website's `/verified-holders` page. The Volt web server registers `src/voltHolders.js` from the adjacent Robo-Check checkout and requires a valid Volt login and existing economy account for every holders API request. Volt must have its `JWT_SECRET` configured. Deploy the Robo-Check and Volt changes together and restart both web services to enable the directory. The old public holders and Discord username APIs return HTTP 401.
 
 ## Administration

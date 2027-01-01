@@ -9,6 +9,7 @@ const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Keypair, PublicKey } = require('@solana/web3.js');
 const { WebSocketServer } = require('ws');
+const { openFees, saveAudit, requestPayment, matchPayment } = require('../src/solarianFees');
 const { TOKEN_PROGRAM, HolderSubscriptions, associatedTokenAddress } = require('../src/holderSubscriptions');
 const { solariansMintList } = require('../src/data/solarians-mintlist.json');
 const [mintA, mintB] = solariansMintList;
@@ -135,7 +136,7 @@ async function mockRpc() {
 
 function fixture(rpc, entries, das = false) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'robo-check-holders-'));
-  const file = path.join(dataDir, 'holders.json');
+  const file = path.join(dataDir, 'scanned-holders.json');
   const verifiedFile = path.join(dataDir, 'verified.json');
   fs.writeFileSync(verifiedFile, JSON.stringify(entries));
   fs.writeFileSync(path.join(dataDir, 'metadata.json'), JSON.stringify({ [mintA]: { name: 'Sol A' }, [mintB]: { name: 'Sol B' } }));
@@ -149,7 +150,7 @@ function fixture(rpc, entries, das = false) {
     url = rpc.url.replace('127.0.0.1', 'mainnet.helius-rpc.com');
     args = ['--require', preload, ...args];
   }
-  const child = spawn(process.execPath, args, {
+  const child = spawn(process.execPath, ['--experimental-sqlite', ...args], {
     cwd: path.resolve(__dirname, '..'),
     env: { ...process.env, SOLANA_RPC_URL: url, ROBO_CHECK_DATA_DIR: dataDir, GENERATE_HOLDERS_INTERVAL: '3600000', HOLDER_RPC_DELAY_MS: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -159,6 +160,8 @@ function fixture(rpc, entries, das = false) {
   child.stderr.on('data', data => { logs += data; });
   return {
     get logs() { return logs; },
+    openFees: () => openFees(path.join(dataDir, 'solarian-fees.sqlite')),
+    volt: () => JSON.parse(fs.readFileSync(path.join(dataDir, 'holders.json'), 'utf8')),
     read: () => JSON.parse(fs.readFileSync(file, 'utf8')),
     walletHoldings: () => JSON.parse(fs.readFileSync(path.join(dataDir, 'wallet-holdings.json'), 'utf8')),
     monitoring: () => {
@@ -183,6 +186,43 @@ const owned = (mint, tokenAccount = address()) => ({ mint, tokenAccount });
 const tokensOf = (fixture, id) => fixture.read().find(holder => holder.discordId === id)?.tokens.map(token => token.mint) || [];
 const walletSolarians = (fixture, id, wallet) => fixture.walletHoldings()
   .find(account => account.discordId === id)?.wallets.find(entry => entry.walletAddress === wallet)?.solarians;
+
+test('Volt reflects a settled fee and a later sale without another ownership scan', async () => {
+  const rpc = await mockRpc();
+  const owner = address();
+  rpc.holdings.set(owner, [owned(mintA), owned(mintB)]);
+  const scanner = fixture(rpc, [entry(owner, '1')]);
+  const db = scanner.openFees();
+  try {
+    const holding = { discord: '1', owner, mint: mintA };
+    const fee = { status: 'unpaid', amount: '5000', recipient: 'royalties' };
+    saveAudit(db, holding, { ...fee, sale: 'sale1' });
+    requestPayment(db, holding, 10);
+    await eventually(() => scanner.monitoring()?.subscriptions.healthy &&
+      (scanner.logs.match(/Holders list checked/g) || []).length >= 2, 'startup reconciliation');
+    assert.deepEqual(scanner.volt(), []);
+    const requestCount = rpc.requests.length;
+    matchPayment(db, new Map([['1', { wallets: [entry(owner, '1')] }]]), 'payment', {
+      slot: 11, blockTime: 10, meta: { err: null },
+      transaction: { message: {
+        accountKeys: [{ pubkey: owner, signer: true }],
+        instructions: [{ program: 'system', parsed: { type: 'transfer', info: {
+          source: owner, destination: 'royalties', lamports: 5000,
+        } } }],
+      } },
+    });
+    await eventually(() => scanner.volt().length === 1, 'paid holder publication');
+    assert.deepEqual(scanner.volt()[0].tokens, [{ mint: mintA, metadata: { name: 'Sol A' } }]);
+    assert.equal(scanner.volt()[0].discordId, '1');
+    saveAudit(db, holding, { ...fee, sale: 'sale2' });
+    await eventually(() => scanner.volt().length === 0, 'expired eligibility');
+    assert.equal(rpc.requests.length, requestCount);
+  } finally {
+    db.close();
+    await scanner.close();
+    await rpc.close();
+  }
+});
 
 test('live holder scanner filters changes, deduplicates transfers, handles closure, preserves multi-wallet holdings, and recovers reconnects', { timeout: 120000 }, async () => {
   const rpc = await mockRpc();
