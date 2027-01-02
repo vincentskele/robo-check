@@ -263,7 +263,14 @@ async function acquisition({ mint, owner }) {
         originalSwap = true;
         break;
       }
-      if (!isWalletTransfer(instructions, sourceAddress, address)) return { status: 'review', sale: acquisition, acquisition };
+      if (!isWalletTransfer(instructions, sourceAddress, address)) {
+        // Other programs can also transfer a single Solarian. Ask the decoder
+        // before deciding whether the transfer has a detectable sale.
+        if (instructions?.some(instruction => instruction.programId)) {
+          return { signature, acquisition, transfer, tx };
+        }
+        return { status: 'review', sale: acquisition, acquisition };
+      }
       previous = { address: sourceAddress, holder: transfer.from, before: signature };
       break;
     }

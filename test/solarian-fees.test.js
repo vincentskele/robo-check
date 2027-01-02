@@ -119,6 +119,15 @@ test('a recognized finalized sale produces an exact fee and ambiguous transfers 
   assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'paid');
   assert.equal(adminFee(db, holding).acquisition, 'sale');
   assert.equal(adminFee(db, holding).sale, null);
+  const swapProgram = 'TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN';
+  tx.transaction.message.accountKeys[1].pubkey = swapProgram;
+  tx.transaction.message.accountKeys.push({ pubkey: 'source' });
+  tx.transaction.message.instructions = [{ programId: swapProgram }];
+  assert.deepEqual(await inspectBatch(db, [holding]), []);
+  assert.equal(feeFor(db, 'user', 'buyer', mint).status, 'paid');
+  tx.transaction.message.accountKeys[1].pubkey = MAGIC_EDEN;
+  tx.transaction.message.accountKeys.pop();
+  delete tx.transaction.message.instructions;
   results.parserStatus = 'ERROR';
   assert.deepEqual(await inspectBatch(db, [holding]), [holding]);
   delete results.parserStatus;
