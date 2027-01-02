@@ -354,7 +354,9 @@ async function inspectBatch(db, items) {
       const sale = sales[0];
       const asset = await auditRpc('getAsset', { id: item.mint });
       const price = BigInt(sale.price);
-      const marketplace = sale.creatorFee === undefined ? null : { price, fee: BigInt(sale.creatorFee) };
+      const marketplace = sale.creatorFee === undefined ? null : {
+        price: BigInt(sale.royaltyBase ?? sale.price), fee: BigInt(sale.creatorFee), marketplace: sale.marketplace,
+      };
       const audit = assessRoyalty(tx, asset, { ...transfer, from: sale.seller }, price, marketplace);
       const missingCreator = audit.creators?.some(creator => creator.netLamports === null);
       const confirmedSale = sale.marketplace === 'Magic Eden' && sale.seller === transfer.from &&

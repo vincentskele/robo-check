@@ -116,7 +116,9 @@ async function auditMarketplaceSale(rpcUrl, event) {
   await delay(650);
   const asset = await rpcCall(rpcUrl, 'getAsset', { id: event.mint });
   const price = BigInt(event.price);
-  const marketplaceSale = event.marketplace === 'Tensor' && event.creatorFee !== undefined ? { price, fee: BigInt(event.creatorFee) } : null;
+  const marketplaceSale = event.creatorFee === undefined ? null : {
+    price: BigInt(event.royaltyBase ?? event.price), fee: BigInt(event.creatorFee), marketplace: event.marketplace,
+  };
   // Use the decoded marketplace seller when a listing was held by escrow.
   return assessRoyalty(transaction, asset, { ...transfer, from: event.seller, to: event.buyer }, price, marketplaceSale);
 }

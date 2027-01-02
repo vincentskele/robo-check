@@ -94,6 +94,12 @@ test('Magic Eden MMM pool sales use executed price and royalty logs rather than 
   });
   const [event] = response.get(signature);
   assert.deepEqual([event.marketplace, event.seller, event.buyer, event.price, event.creatorFee], ['Magic Eden', seller, buyer, '1290800019', '0']);
+  const paidLogs = [logs[0], 'Program log: {"lp_fee":0,"royalty_paid":47000000,"total_price":987000000}', logs[2]];
+  const poolSale = mmmSaleFromLogs(paidLogs);
+  const [buy] = decodedMarketplaceEvents(decoded(signature, [instruction]), poolSale);
+  assert.equal(buy.royaltyBase, '940000000');
+  const [sell] = decodedMarketplaceEvents(decoded(signature, [{ ...instruction, instructionName: 'sol_fulfill_sell' }]), poolSale);
+  assert.equal(sell.royaltyBase, undefined);
   assert.deepEqual(decodedMarketplaceEvents(decoded(signature, [instruction])), []);
   assert.equal(mmmSaleFromLogs(logs.slice(1)), null);
   assert.equal(mmmSaleFromLogs([...logs, ...logs]), null);

@@ -94,16 +94,17 @@ function assessRoyalty(transaction, asset, transfer, suppliedPrice, marketplaceS
     status = 'unverifiable';
     message = 'A royalty recipient is also an NFT sender or receiver. Sale proceeds and royalties cannot be separated reliably.';
   } else if (marketplaceSale) {
+    const marketplace = marketplaceSale.marketplace || 'Tensor';
     const recipientsMet = results.every(creator => creator.net !== null && creator.net >= creator.expected);
     if (marketplaceSale.fee >= target && recipientsMet) {
       status = 'meets_target';
-      message = 'Tensor’s sale event records a creator fee meeting the current royalty target, and creator wallet credits corroborate it.';
+      message = `${marketplace}’s sale event records a creator fee meeting the current royalty target, and creator wallet credits corroborate it.`;
     } else if (marketplaceSale.fee < target && netCredit === marketplaceSale.fee) {
       status = marketplaceSale.fee > 0n ? 'below_target' : 'no_payout_observed';
-      message = 'Tensor’s recorded creator fee and the observed creator wallet credits are below the current royalty target.';
+      message = `${marketplace}’s recorded creator fee and the observed creator wallet credits are below the current royalty target.`;
     } else {
       status = 'unverifiable';
-      message = 'Tensor’s recorded creator fee and creator wallet credits require manual review.';
+      message = `${marketplace}’s recorded creator fee and creator wallet credits require manual review.`;
     }
   } else if (salePrice !== null) {
     // Require both a direct payment and a corresponding retained SOL credit.
@@ -130,7 +131,7 @@ function assessRoyalty(transaction, asset, transfer, suppliedPrice, marketplaceS
   return {
     status, message, mint: transfer.mint, from: transfer.from, to: transfer.to,
     basisPoints: bps, metadataMutable: Boolean(asset.mutable), salePriceLamports: salePrice?.toString() ?? null,
-    priceSource: marketplaceSale ? 'tensor' : suppliedPrice === null ? null : 'manual',
+    priceSource: marketplaceSale ? (marketplaceSale.marketplace === 'Magic Eden' ? 'magic-eden' : 'tensor') : suppliedPrice === null ? null : 'manual',
     suppliedPriceLamports: suppliedPrice?.toString() ?? null, marketplaceFeeLamports: marketplaceSale?.fee.toString() ?? null,
     observedLamports: observed.toString(), netCreditLamports: netCredit.toString(),
     expectedLamports: target?.toString() ?? null,

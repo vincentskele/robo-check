@@ -116,7 +116,9 @@ function mmmSaleFromLogs(logs) {
       const value = JSON.parse(log.slice('Program log: '.length));
       if (Number.isSafeInteger(value.total_price) && Number.isSafeInteger(value.royalty_paid) &&
           value.total_price > 0 && value.royalty_paid >= 0 && value.royalty_paid <= value.total_price) {
-        sales.push({ price: String(value.total_price), creatorFee: String(value.royalty_paid) });
+        const lpFee = value.lp_fee ?? 0;
+        if (!Number.isSafeInteger(lpFee) || lpFee < 0 || lpFee > value.total_price - value.royalty_paid) continue;
+        sales.push({ price: String(value.total_price), creatorFee: String(value.royalty_paid), lpFee: String(lpFee) });
       }
     } catch { /* Ignore other program logs. */ }
   }
@@ -133,7 +135,15 @@ function mmmEvent(instruction, transaction) {
   const seller = poolBuys ? payer : owner;
   const buyer = poolBuys ? owner : payer;
   if (!seller || !buyer || seller === buyer) return null;
-  return { type: 'sale', marketplace: 'Magic Eden', mint, seller, buyer, ...transaction.mmmSale };
+  const { price, creatorFee, lpFee } = transaction.mmmSale;
+  const sale = { type: 'sale', marketplace: 'Magic Eden', mint, seller, buyer, price, creatorFee };
+  // Pool buys log the gross escrow debit. Pool sells charge royalties on total_price.
+  if (poolBuys) {
+    const base = BigInt(price) - BigInt(creatorFee) - BigInt(lpFee ?? 0);
+    if (base <= 0n) return null;
+    sale.royaltyBase = String(base);
+  }
+  return sale;
 }
 
 function parseMarketplaceEvents(value) {
