@@ -697,3 +697,23 @@ footer p strong {
 .pay-all p:empty {
   display: none;
 }
+
+.pay-all details {
+  margin-top: 12px;
+  text-align: left;
+}
+
+.pay-all summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.pay-all details div {
+  padding: 10px 0;
+  border-top: 1px solid rgba(242, 162, 75, 0.3);
+  font-size: 14px;
+}
+
+.pay-all details p {
+  margin: 4px 0 0;
+}

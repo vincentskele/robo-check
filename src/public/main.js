@@ -118,6 +118,23 @@ document.addEventListener("DOMContentLoaded", function () {
         return (digits.slice(0, -9) + '.' + digits.slice(-9)).replace(/\.?0+$/, '');
     }
 
+    function feeBreakdown(fee) {
+        const lines = [];
+        if (fee.breakdown) {
+            const { salePriceLamports, basisPoints, expectedLamports, netCreditLamports } = fee.breakdown;
+            lines.push(
+                `Last sale price: ${formatSol(salePriceLamports)} SOL`,
+                `${basisPoints / 100}% royalties: ${formatSol(expectedLamports)} SOL`,
+                `Already paid: ${formatSol(netCreditLamports)} SOL`,
+            );
+        }
+        lines.push(`Due: ${formatSol(fee.amount)} SOL`);
+        const breakdown = document.createElement('p');
+        breakdown.style.whiteSpace = 'pre-line';
+        breakdown.textContent = lines.join('\n');
+        return breakdown;
+    }
+
     function renderWalletSolarians(details, solarians, lookupId) {
         const summary = details.querySelector('summary');
         const content = details.querySelector('.wallet-solarians-content');
@@ -199,21 +216,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 card.appendChild(button);
             } else if (fee?.status === 'pending') {
                 const amount = formatSol(fee.amount);
-                if (fee.breakdown) {
-                    const { salePriceLamports, basisPoints, expectedLamports, netCreditLamports } = fee.breakdown;
-                    const lines = [
-                        `Last sale price: ${formatSol(salePriceLamports)} SOL`,
-                        `${basisPoints / 100}% royalties: ${formatSol(expectedLamports)} SOL`,
-                    ];
-                    if (BigInt(netCreditLamports) > 0n) {
-                        lines.push(`Already paid: ${formatSol(netCreditLamports)} SOL`);
-                    }
-                    lines.push(`Due: ${amount} SOL`);
-                    const breakdown = document.createElement('p');
-                    breakdown.style.whiteSpace = 'pre-line';
-                    breakdown.textContent = lines.join('\n');
-                    card.appendChild(breakdown);
-                }
+                if (fee.breakdown) card.appendChild(feeBreakdown(fee));
                 if (walletList.querySelector('.pay-all[data-active]')) {
                     grid.appendChild(card);
                     continue;
@@ -296,7 +299,7 @@ document.addEventListener("DOMContentLoaded", function () {
         }
         const amount = String(due.reduce((sum, token) => sum + BigInt(token.fees.amount), 0n));
         const quote = { count: due.length, amount, recipient };
-        const key = JSON.stringify([quote, due.map(token => token.mint), lookupId]);
+        const key = JSON.stringify([quote, due.map(token => [token.mint, token.fees.amount, token.fees.breakdown]), lookupId]);
         if (previous?.dataset.quote === key) return;
         previous?.remove();
         const panel = document.createElement('div');
@@ -307,7 +310,19 @@ document.addEventListener("DOMContentLoaded", function () {
         button.textContent = `Pay All · ${due.length} Solarians · ${formatSol(amount)} SOL`;
         const instructions = document.createElement('p');
         instructions.setAttribute('role', 'status');
-        panel.append(button, instructions);
+        const details = document.createElement('details');
+        details.open = true;
+        const summary = document.createElement('summary');
+        summary.textContent = `Fee breakdown · ${formatSol(amount)} SOL total`;
+        details.appendChild(summary);
+        for (const token of due) {
+            const row = document.createElement('div');
+            const name = document.createElement('strong');
+            name.textContent = token.name || token.mint;
+            row.append(name, feeBreakdown(token.fees));
+            details.appendChild(row);
+        }
+        panel.append(button, instructions, details);
         walletList.prepend(panel);
         button.onclick = async () => {
             button.disabled = true;
