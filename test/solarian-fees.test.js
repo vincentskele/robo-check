@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { adminFee, setFee, inspectBatch, openFees, quote, saveAudit, feeFor, requestPayment, matchPayment } = require('../src/solarianFees');
+const { adminFee, setFee, inspectBatch, openFees, quote, saveAudit, feeFor, requestPayment, requestAll, matchPayment } = require('../src/solarianFees');
 
 test('royalty quotes collect only the shortfall and reject ambiguous recipients', () => {
   const address = 'So11111111111111111111111111111111111111112';
@@ -241,4 +241,46 @@ test('manual fee corrections survive refreshes but expire on a new acquisition',
   saveAudit(db, { ...holding, owner: 'another' }, audit);
   assert.equal(feeFor(db, 'user', 'another', 'mint').status, 'review');
   assert.equal(adminFee(db, holding).status, 'checking');
+});
+
+test('Pay All settles the quoted sales across wallets once and rejects stale or partial payments', t => {
+  const db = openFees(':memory:');
+  t.after(() => db.close());
+  const holdings = ['one', 'two', 'three'].map(mint => ({ mint, owner: mint, discord: 'user' }));
+  const accounts = new Map([['user', { wallets: holdings.map(({ owner }) => ({
+    walletAddress: owner, verifiedAt: 1000,
+  })) }]]);
+  const recipient = 'royalties';
+  const quote = { count: 2, recipient, amount: '8000' };
+  const statuses = () => holdings.map(({ owner, mint }) => feeFor(db, 'user', owner, mint).status);
+  function pay(signature, lamports, slot = 12) {
+    matchPayment(db, accounts, signature, {
+      slot, blockTime: 10, meta: { err: null },
+      transaction: { message: {
+        accountKeys: [{ pubkey: 'one', signer: true }],
+        instructions: [{ program: 'system', parsed: {
+          type: 'transfer', info: { source: 'one', destination: recipient, lamports },
+        } }],
+      } },
+    });
+  }
+  for (const [index, item] of holdings.entries()) {
+    saveAudit(db, item, { status: 'unpaid', sale: item.mint, recipient, amount: ['3000', '5000', '8000'][index] });
+  }
+  const first = holdings.slice(0, 2);
+  assert.equal(requestAll(db, holdings, 10, quote), null);
+  assert.equal(requestAll(db, first, 10, { ...quote, amount: '7999' }), null);
+  assert.deepEqual(statuses(), ['unpaid', 'unpaid', 'unpaid']);
+  requestPayment(db, first[0], 9);
+  assert.deepEqual(requestAll(db, first, 10, quote), quote);
+  pay('early', 8000, 10);
+  pay('partial', 7999);
+  assert.deepEqual(statuses(), ['pending', 'pending', 'unpaid']);
+  pay('combined', 8000);
+  requestPayment(db, holdings[2], 11);
+  pay('combined', 8000);
+  assert.deepEqual(statuses(), ['paid', 'paid', 'pending']);
+  for (const item of first) assert.equal(adminFee(db, item).payment, 'combined');
+  pay('single', 8000);
+  assert.deepEqual(statuses(), ['paid', 'paid', 'paid']);
 });

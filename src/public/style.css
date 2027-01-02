@@ -684,3 +684,16 @@ footer p strong {
   padding: 8px;
   font-size: 14px;
 }
+
+.pay-all {
+  overflow-wrap: anywhere;
+}
+
+.pay-all p {
+  line-height: 1.5;
+  user-select: text;
+}
+
+.pay-all p:empty {
+  display: none;
+}

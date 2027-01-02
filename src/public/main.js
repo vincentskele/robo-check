@@ -214,6 +214,10 @@ document.addEventListener("DOMContentLoaded", function () {
                     breakdown.textContent = lines.join('\n');
                     card.appendChild(breakdown);
                 }
+                if (walletList.querySelector('.pay-all[data-active]')) {
+                    grid.appendChild(card);
+                    continue;
+                }
                 const instructions = document.createElement('p');
                 instructions.textContent = `Send exactly ${amount} SOL from any linked wallet to ${fee.recipient}. Roles update automatically after confirmation.`;
                 const copy = document.createElement('button');
@@ -281,6 +285,65 @@ document.addEventListener("DOMContentLoaded", function () {
 
     discordInput.addEventListener('input', updateFeeLookup);
 
+    function renderPayAll(wallets, lookupId) {
+        const due = wallets.flatMap(wallet => wallet.solarians || [])
+            .filter(token => ['unpaid', 'pending'].includes(token.fees?.status));
+        const previous = walletList.querySelector('.pay-all');
+        const recipient = due[0]?.fees.recipient;
+        if (due.length < 2 || due.some(token => token.fees.recipient !== recipient)) {
+            previous?.remove();
+            return;
+        }
+        const amount = String(due.reduce((sum, token) => sum + BigInt(token.fees.amount), 0n));
+        const quote = { count: due.length, amount, recipient };
+        const key = JSON.stringify([quote, due.map(token => token.mint), lookupId]);
+        if (previous?.dataset.quote === key) return;
+        previous?.remove();
+        const panel = document.createElement('div');
+        panel.className = 'wallet-card pay-all';
+        panel.dataset.quote = key;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = `Pay All · ${due.length} Solarians · ${formatSol(amount)} SOL`;
+        const instructions = document.createElement('p');
+        instructions.setAttribute('role', 'status');
+        panel.append(button, instructions);
+        walletList.prepend(panel);
+        button.onclick = async () => {
+            button.disabled = true;
+            try {
+                const response = await fetch(lookupId ? '/api/fees/pay/all' : '/api/account/fees/all', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(!lookupId && { Authorization: `Bearer ${accountToken}` }),
+                    },
+                    body: JSON.stringify({ ...quote, discordId: lookupId }),
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error);
+                if (!panel.isConnected) return;
+                panel.dataset.active = 'true';
+                for (const token of due) token.fees.status = 'pending';
+                renderWalletList({ wallets }, lookupId);
+                instructions.textContent = `Send exactly ${formatSol(result.amount)} SOL in one transfer from any linked wallet to ${result.recipient}. This covers all ${result.count} fees. Roles update after confirmation.`;
+                button.textContent = 'Copy address';
+                button.disabled = false;
+                button.onclick = async () => {
+                    try {
+                        await navigator.clipboard.writeText(result.recipient);
+                        button.textContent = 'Copied';
+                    } catch {
+                        button.textContent = 'Select address below';
+                    }
+                };
+            } catch (error) {
+                instructions.textContent = error.message;
+                button.disabled = false;
+            }
+        };
+    }
+
     function refreshWalletSolarians(account) {
         const scannedWallets = new Map((account.wallets || []).map(wallet => [wallet.walletAddress, wallet]));
         const currentWallets = new Map((linkedAccount?.wallets || []).map(wallet => [wallet.walletAddress, wallet]));
@@ -292,6 +355,9 @@ document.addEventListener("DOMContentLoaded", function () {
             current.solarians = scanned.solarians;
             renderWalletSolarians(card.querySelector('.wallet-solarians'), scanned.solarians);
         }
+        const active = walletList.querySelector('.pay-all[data-active]');
+        renderPayAll(linkedAccount.wallets);
+        if (active && !active.isConnected) renderWalletList(linkedAccount);
     }
 
     function renderWalletList(account, lookupId) {
@@ -308,7 +374,9 @@ document.addEventListener("DOMContentLoaded", function () {
         const firstRender = !walletList.children.length;
         const expandedWallets = new Set([...walletList.querySelectorAll('.wallet-solarians[open]')]
             .map(details => details.closest('.wallet-card').dataset.walletAddress));
-        walletList.innerHTML = '';
+        for (const card of walletList.querySelectorAll('[data-wallet-address]')) card.remove();
+        walletList.querySelector('.empty-wallet-card')?.remove();
+        renderPayAll(wallets, lookupId);
         wallets.forEach((wallet, index) => {
             const card = document.createElement('div');
             card.className = 'wallet-card';

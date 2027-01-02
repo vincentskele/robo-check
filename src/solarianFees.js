@@ -25,7 +25,12 @@ function openFees(filename = file) {
     );
     CREATE TABLE IF NOT EXISTS requests (
       sale TEXT PRIMARY KEY, mint TEXT, owner TEXT, discord TEXT, amount TEXT, recipient TEXT,
-      slot INTEGER, payment TEXT UNIQUE
+      slot INTEGER, payment TEXT
+    );
+    CREATE TABLE IF NOT EXISTS payments (signature TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS batches (
+      discord TEXT, recipient TEXT, amount TEXT, slot INTEGER, sales TEXT,
+      PRIMARY KEY (discord, sales)
     );
     CREATE TABLE IF NOT EXISTS fee_overrides (
       mint TEXT PRIMARY KEY, owner TEXT, discord TEXT, acquisition TEXT, revision TEXT,
@@ -39,6 +44,20 @@ function openFees(filename = file) {
       UNION ALL
       SELECT mint, owner, revision, status, amount, recipient FROM fee_overrides;
   `);
+  if (db.prepare("PRAGMA index_list(requests)").all().some(index => index.origin === 'u')) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      INSERT OR IGNORE INTO payments SELECT payment FROM requests WHERE payment IS NOT NULL;
+      ALTER TABLE requests RENAME TO old_requests;
+      CREATE TABLE requests (
+        sale TEXT PRIMARY KEY, mint TEXT, owner TEXT, discord TEXT, amount TEXT, recipient TEXT,
+        slot INTEGER, payment TEXT
+      );
+      INSERT INTO requests SELECT * FROM old_requests;
+      DROP TABLE old_requests;
+      COMMIT;
+    `);
+  }
   if (!db.prepare('PRAGMA table_info(audits)').all().some(column => column.name === 'breakdown')) {
     db.exec('ALTER TABLE audits ADD COLUMN breakdown TEXT');
   }
@@ -429,6 +448,44 @@ function requestPayment(db, holding, slot) {
   return feeFor(db, discord, owner, mint);
 }
 
+function atomic(db, operation) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = operation();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function requestAll(db, holdings, slot, expected) {
+  return atomic(db, () => {
+    const due = holdings.map(item => ({
+      ...item, fee: feeFor(db, item.discord, item.owner, item.mint),
+    })).filter(item => ['unpaid', 'pending'].includes(item.fee.status));
+    const recipient = due[0]?.fee.recipient;
+    const amount = String(due.reduce((sum, item) => sum + BigInt(item.fee.amount), 0n));
+    if (due.length < 2 || due.length !== expected.count || amount !== expected.amount ||
+        recipient !== expected.recipient || due.some(item => item.fee.recipient !== recipient) ||
+        !Number.isSafeInteger(Number(amount))) return null;
+
+    const sales = [];
+    for (const item of due) {
+      if (requestPayment(db, item, slot).status !== 'pending') throw new Error('Fee changed');
+      const row = db.prepare('SELECT sale FROM effective_fees WHERE mint = ? AND owner = ?')
+        .get(item.mint, item.owner);
+      sales.push(row.sale);
+    }
+    const unique = [...new Set(sales)];
+    if (unique.length !== due.length) throw new Error('Duplicate sale');
+    db.prepare('INSERT OR IGNORE INTO batches VALUES (?, ?, ?, ?, ?)')
+      .run(due[0].discord, recipient, amount, slot, JSON.stringify(unique.sort()));
+    return { count: due.length, recipient, amount };
+  });
+}
+
 function matchPayment(db, accounts, signature, tx) {
   if (!tx?.meta || tx.meta.err) return;
   const message = tx.transaction.message;
@@ -437,17 +494,42 @@ function matchPayment(db, accounts, signature, tx) {
     const { source, destination, lamports } = instruction.parsed.info;
     if (source === destination || !Number.isSafeInteger(lamports) || !message.accountKeys.some(key => key.signer && key.pubkey === source)) continue;
     const requests = db.prepare(`SELECT r.* FROM requests r JOIN effective_fees a ON a.sale = r.sale
-      WHERE r.payment IS NULL AND r.slot < ? AND r.amount = ? AND r.recipient = ?
+      WHERE r.payment IS NULL AND r.slot < ? AND r.recipient = ?
+      AND a.mint = r.mint AND a.owner = r.owner
       AND a.status = 'unpaid' AND a.amount = r.amount AND a.recipient = r.recipient
-      ORDER BY r.slot, r.sale`).all(tx.slot, String(lamports), destination);
-    for (const request of requests) {
+      ORDER BY r.slot, r.sale`).all(tx.slot, destination).filter(request => {
       const wallets = accounts.get(request.discord)?.wallets || [];
-      if (!wallets.some(w => w.walletAddress === request.owner) ||
-          !wallets.some(w => w.walletAddress === source && w.verifiedAt && w.verifiedAt <= tx.blockTime * 1000)) continue;
-      db.prepare(`UPDATE OR IGNORE requests SET payment = ? WHERE sale = ? AND payment IS NULL
-        AND discord = ? AND slot = ?`).run(signature, request.sale, request.discord, request.slot);
-      return;
+      return wallets.some(w => w.walletAddress === request.owner) &&
+        wallets.some(w => w.walletAddress === source && w.verifiedAt && w.verifiedAt <= tx.blockTime * 1000);
+    });
+    const bySale = new Map(requests.map(request => [request.sale, request]));
+    const batches = db.prepare('SELECT * FROM batches WHERE recipient = ? AND amount = ? AND slot < ? ORDER BY slot')
+      .all(destination, String(lamports), tx.slot);
+    let selected;
+    for (const batch of batches) {
+      const members = JSON.parse(batch.sales).map(sale => bySale.get(sale));
+      if (members.every(row => row?.discord === batch.discord && row.slot <= batch.slot) &&
+          members.reduce((sum, row) => sum + BigInt(row.amount), 0n) === BigInt(lamports)) {
+        selected = members;
+        break;
+      }
     }
+    selected ||= requests.filter(row => row.amount === String(lamports)).slice(0, 1);
+    if (!selected.length) continue;
+    atomic(db, () => {
+      if (!db.prepare('INSERT OR IGNORE INTO payments VALUES (?)').run(signature).changes) return;
+      for (const row of selected) {
+        const result = db.prepare(`UPDATE requests SET payment = ? WHERE sale = ? AND payment IS NULL
+          AND discord = ? AND slot = ?`).run(signature, row.sale, row.discord, row.slot);
+        if (!result.changes) throw new Error('Payment request changed');
+      }
+      for (const batch of db.prepare('SELECT sales FROM batches WHERE discord = ?').all(selected[0].discord)) {
+        if (JSON.parse(batch.sales).some(sale => selected.some(row => row.sale === sale))) {
+          db.prepare('DELETE FROM batches WHERE discord = ? AND sales = ?').run(selected[0].discord, batch.sales);
+        }
+      }
+    });
+    return;
   }
 }
 
@@ -509,4 +591,4 @@ function startFees(db) {
   run();
 }
 
-module.exports = { adminFee, setFee, inspectBatch, file, openFees, holdings, feeFor, eligibleMints, paidHolders, quote, saveAudit, requestPayment, matchPayment, startFees, rpc };
+module.exports = { adminFee, setFee, inspectBatch, file, openFees, holdings, feeFor, eligibleMints, paidHolders, quote, saveAudit, requestPayment, requestAll, matchPayment, startFees, rpc };

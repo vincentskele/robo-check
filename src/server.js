@@ -684,6 +684,24 @@ app.post('/api/fees/lookup', (req, res) => {
     })) });
 });
 
+async function startAllPayments(req, res) {
+    const discord = req.accountAuth?.discordId || String(req.body?.discordId || '').trim();
+    if (!/^\d{17,20}$/.test(discord)) return res.status(400).json({ error: 'Enter a valid Discord ID.' });
+    try {
+        const slot = await fees.rpc('getSlot', [{ commitment: 'finalized' }]);
+        const current = fees.holdings(buildVerifiedAccountIndex(readVerifiedEntries()))
+            .filter(item => item.discord === discord);
+        const quote = fees.requestAll(feeDb, current, slot, req.body || {});
+        if (!quote) return res.status(409).json({ error: 'Fees changed or require separate payments. Refresh your wallets.' });
+        res.json(quote);
+    } catch {
+        res.status(503).json({ error: 'Unable to start payment. Try again later.' });
+    }
+}
+
+app.post('/api/fees/pay/all', startAllPayments);
+app.post('/api/account/fees/all', requireDiscordAccountAuth, startAllPayments);
+
 async function startPayment(req, res) {
     try {
         const discord = req.accountAuth?.discordId || String(req.body?.discordId || '').trim();
