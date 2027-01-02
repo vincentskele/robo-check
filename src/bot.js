@@ -85,12 +85,12 @@ async function reconcileRoles(discordIds) {
     const state = readState();
     const guild = await client.guilds.fetch(process.env.GUILD_ID);
     if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) return false;
-    const holders = paidHolders();
+    const { holders, unpaid } = roleHoldings();
     const roles = [];
     const mapping = listSettings(state).filter(item => item.type === 'role');
     for (const config of mapping.filter(item => item.value)) {
       const role = await guild.roles.fetch(config.value);
-      if (!role || (config.overridden && (!role.editable || !safeManagedRole(role)))) {
+      if (!role || ((config.overridden || config.key === 'UNPAID_FEES_ROLE_ID') && (!role.editable || !safeManagedRole(role)))) {
         console.warn('Managed role unavailable or unsafe:', config.key);
         success = false;
         continue;
@@ -115,7 +115,8 @@ async function reconcileRoles(discordIds) {
       try {
         for (const { config, role } of roles) {
           if (!featureEnabled('discordRoleSync')) return false;
-          const wanted = ['ROLE_ID', 'HOLDER_ROLE_ID'].includes(config.key) ? holders.has(id) :
+          const wanted = config.key === 'UNPAID_FEES_ROLE_ID' ? unpaid.has(id) :
+            ['ROLE_ID', 'HOLDER_ROLE_ID'].includes(config.key) ? holders.has(id) :
             titles.has(config.key.slice(11).replaceAll('_', ' ').toLowerCase());
           const has = member.roles.cache.has(role.id);
           if (wanted && !has) await member.roles.add(role);
@@ -173,16 +174,20 @@ async function updateRoles(discordIds) {
 
 // Detect role-relevant changes when the listener or holder scanner publishes data.
 // Comparing the persisted snapshots also recovers from a missed WebSocket message.
-function paidHolders() {
-  return fees.paidHolders(feeDb, buildVerifiedAccountIndex(readVerifiedEntries()), readHolders());
+function roleHoldings() {
+  const unpaid = new Set();
+  const accounts = buildVerifiedAccountIndex(readVerifiedEntries());
+  const holders = fees.paidHolders(feeDb, accounts, readHolders(), unpaid);
+  return { holders, unpaid };
 }
 
 function readRoleState() {
   if (!fs.existsSync(holdersFilePath) || !fs.existsSync(verifiedFilePath)) return null;
   const state = new Map();
-  for (const [id, holder] of paidHolders()) {
-    const titles = [...getHolderTitles(holder)].sort();
-    state.set(id, JSON.stringify(titles));
+  const { holders, unpaid } = roleHoldings();
+  for (const id of new Set([...holders.keys(), ...unpaid])) {
+    const titles = [...getHolderTitles(holders.get(id))].sort();
+    state.set(id, JSON.stringify([holders.has(id), unpaid.has(id), titles]));
   }
   return state;
 }

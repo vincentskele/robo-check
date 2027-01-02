@@ -173,7 +173,18 @@ function latestVerification(user) {
 
 function renderUsers() {
   const query = $('search').value.trim().toLowerCase();
-  const filtered = users.filter(user => [user.discordId, user.twitterHandle, ...user.wallets.map(wallet => wallet.walletAddress)]
+  const filter = $('walletFilter').value;
+  const visible = users.map(user => ({
+    ...user,
+    wallets: user.wallets.filter(wallet => {
+      if (filter === 'holders') return wallet.tokenCount > 0;
+      if (filter === 'empty') return wallet.tokenCount === 0;
+      if (filter === 'pending') return wallet.tokenCount == null;
+      return true;
+    }),
+  }));
+  const filtered = visible.filter(user => user.wallets.length &&
+    [user.discordId, user.twitterHandle, ...user.wallets.map(wallet => wallet.walletAddress)]
     .some(value => String(value || '').toLowerCase().includes(query)));
   page = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
   const start = page * pageSize;
@@ -186,6 +197,7 @@ function renderUsers() {
       const item = element('div', undefined, 'wallet-item');
       item.append(addressLink(wallet.walletAddress), actionButton('Recheck', { type: 'walletCheck', discordId: user.discordId, walletAddress: wallet.walletAddress }),
         actionButton('Unlink', { type: 'unlinkWallet', discordId: user.discordId, walletAddress: wallet.walletAddress, linkedAt: wallet.linkedAt }, 'Unlink this wallet from the Discord account?'));
+      item.append(element('small', wallet.tokenCount == null ? 'Awaiting scan' : number(wallet.tokenCount) + ' Solarians'));
       wallets.append(item);
     }
     const tokens = element('td', number(user.tokenCount));
@@ -554,6 +566,28 @@ function renderRoyalty(result) {
 }
 
 $('refresh').addEventListener('click', refresh);
+for (const panel of document.querySelectorAll('section.panel:not(.login)')) {
+  const heading = panel.querySelector('h2');
+  const toggle = element('button', heading.textContent, 'panel-toggle');
+  toggle.type = 'button';
+  heading.replaceChildren(toggle);
+  const body = element('div');
+  body.append(...Array.from(panel.children).slice(1));
+  if (panel.querySelector('#search')) {
+    const filters = element('div', undefined, 'section-title');
+    filters.append($('walletFilter'), $('search'));
+    body.prepend(filters);
+  }
+  panel.append(body);
+  body.hidden = !panel.querySelector('#userRows');
+  toggle.setAttribute('aria-expanded', String(!body.hidden));
+  toggle.onclick = () => {
+    body.hidden = !body.hidden;
+    toggle.setAttribute('aria-expanded', String(!body.hidden));
+  };
+}
+
+$('walletFilter').addEventListener('change', () => { page = 0; renderUsers(); });
 $('search').addEventListener('input', () => { page = 0; renderUsers(); });
 $('prev').addEventListener('click', () => { page--; renderUsers(); });
 $('next').addEventListener('click', () => { page++; renderUsers(); });

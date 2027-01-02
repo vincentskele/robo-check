@@ -377,10 +377,15 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
         const accounts = buildVerifiedAccountIndex(readVerifiedEntries());
         const holders = readHolders();
         const holderById = new Map(holders.map(holder => [normalizeDiscordId(holder.discordId), holder]));
+        const scans = new Map(readWalletHoldings().map(entry => [normalizeDiscordId(entry.discordId), entry.wallets]));
         const users = [...accounts.values()].map(account => ({
             discordId: account.discordId,
             twitterHandle: account.twitterHandle,
-            wallets: account.wallets,
+            wallets: account.wallets.map(wallet => {
+                const scan = scans.get(account.discordId)?.find(entry =>
+                    entry.walletAddress === wallet.walletAddress && entry.verifiedAt === wallet.verifiedAt);
+                return { ...wallet, tokenCount: Array.isArray(scan?.solarians) ? scan.solarians.length : null };
+            }),
             tokenCount: holderById.get(account.discordId)?.tokens?.length || 0,
         }));
         const pending = readTokens().filter(token => !token.verified).map(token => ({

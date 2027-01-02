@@ -12,7 +12,7 @@ const definitions = {
   marketplaceRoyalties: { label: 'Marketplace royalty checks', description: 'Check royalty payments on sales before posting the announcement.', env: 'SOLARIAN_MARKETPLACE_ROYALTIES_ENABLED', defaultEnabled: true },
   verificationRequests: { label: 'New wallet verifications', description: 'Allow new verification requests on the website and through Discord. Existing requests can still finish.', env: 'VERIFICATION_REQUESTS_ENABLED', defaultEnabled: true },
   verificationMessages: { label: 'Verification confirmation DMs', description: 'Send Discord confirmation messages after wallets are linked.', env: 'VERIFICATION_MESSAGES_ENABLED', defaultEnabled: true },
-  discordRoleSync: { label: 'Discord role synchronization', description: 'Automatically update verified, holder, and title roles. Re-enabling reconciles existing members.', env: 'DISCORD_ROLE_SYNC_ENABLED', defaultEnabled: true },
+  discordRoleSync: { label: 'Discord role synchronization', description: 'Automatically update verified, holder, unpaid fees, and title roles. Re-enabling reconciles existing members.', env: 'DISCORD_ROLE_SYNC_ENABLED', defaultEnabled: true },
   liveHolderMonitoring: { label: 'Live holder monitoring', description: 'Watch blockchain changes in real time. Scheduled scans and new wallet checks continue when disabled.', env: 'LIVE_HOLDER_MONITORING_ENABLED', defaultEnabled: true },
   royaltyAudit: { label: 'Manual royalty audit', description: 'Allow administrators to check finalized transactions from this dashboard.', env: 'ROYALTY_AUDIT_ENABLED', defaultEnabled: true },
 };

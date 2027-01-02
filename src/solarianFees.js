@@ -98,18 +98,20 @@ function feeFor(db, discord, owner, mint) {
   };
 }
 
-function eligibleMints(db, accounts) {
+function eligibleMints(db, accounts, unpaid) {
   const result = new Map();
   for (const { discord, owner, mint } of holdings(accounts)) {
-    if (feeFor(db, discord, owner, mint).status !== 'paid') continue;
+    const { status } = feeFor(db, discord, owner, mint);
+    if (status === 'unpaid' || status === 'pending') unpaid?.add(discord);
+    if (status !== 'paid') continue;
     if (!result.has(discord)) result.set(discord, new Set());
     result.get(discord).add(mint);
   }
   return result;
 }
 
-function paidHolders(db, accounts, holders) {
-  const eligible = eligibleMints(db, accounts);
+function paidHolders(db, accounts, holders, unpaid) {
+  const eligible = eligibleMints(db, accounts, unpaid);
   const result = new Map();
   for (const holder of holders) {
     const id = String(holder.discordId);

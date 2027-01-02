@@ -117,3 +117,23 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .fee-row input, .fee-row select { display: block; width: 100%; margin-top: 6px; }
 .fee-row select { background: var(--panel); color: var(--text); padding: 10px; border-radius: 6px; }
 #userRows td:nth-child(3) button { display: block; margin-top: 8px; }
+
+.panel-toggle {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+.panel-toggle::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+.panel-toggle[aria-expanded="true"]::before { transform: rotate(45deg); }
+.section-title:has(.panel-toggle[aria-expanded="false"]) { margin-bottom: 0; }

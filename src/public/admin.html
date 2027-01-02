@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Robo-Check | Administration</title>
-  <link rel="stylesheet" href="/admin.css?v=fees">
+  <link rel="stylesheet" href="/admin.css?v=wallets">
   <link rel="icon" type="image/png" href="/favicon.png">
-  <script src="/admin.js?v=fees" defer></script>
+  <script src="/admin.js?v=wallets" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -79,8 +79,13 @@
         </section>
       </div>
       <section class="panel table-panel">
-        <div class="section-title"><h2>Verified accounts</h2><input id="search" type="search" placeholder="Search Discord ID, handle, wallet" aria-label="Search verified accounts"></div>
-        <div class="table-scroll"><table><thead><tr><th>Discord ID / handle</th><th>Linked wallets</th><th>Solarians</th><th>Latest verification</th></tr></thead><tbody id="userRows"></tbody></table></div>
+        <div class="section-title"><h2>Verified accounts</h2><select id="walletFilter" aria-label="Filter verified wallets">
+          <option value="all">All verified wallets</option>
+          <option value="holders">Holders only</option>
+          <option value="empty">Zero Solarians</option>
+          <option value="pending">Awaiting scan</option>
+        </select><input id="search" type="search" placeholder="Search Discord ID, handle, wallet" aria-label="Search verified accounts"></div>
+        <div class="table-scroll"><table><thead><tr><th>Discord ID / handle</th><th>Linked wallets</th><th>Account total</th><th>Latest verification</th></tr></thead><tbody id="userRows"></tbody></table></div>
         <div class="pagination"><span id="pageInfo" class="muted"></span><div><button id="prev" class="secondary">Previous</button><button id="next" class="secondary">Next</button></div></div>
       </section>
       <section class="panel table-panel">

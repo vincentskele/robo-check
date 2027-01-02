@@ -33,13 +33,13 @@ function updateState(change) {
 }
 
 function definitions(state = readState()) {
-  const roles = { ROLE_ID: 'Verified role', HOLDER_ROLE_ID: 'Holder role' };
+  const roles = { ROLE_ID: 'Verified role', HOLDER_ROLE_ID: 'Holder role', UNPAID_FEES_ROLE_ID: 'Unpaid fees role' };
   for (const key of new Set([...Object.keys(process.env), ...Object.keys(state.overrides)])) {
     if (key.startsWith('TITLE_ROLE_')) roles[key] = `Title: ${key.slice(11).replaceAll('_', ' ').toLowerCase()}`;
   }
   return [
     ...Object.entries(channels).map(([key, label]) => ({ key, label, type: 'channel', optional: true })),
-    ...Object.entries(roles).map(([key, label]) => ({ key, label, type: 'role', optional: key.startsWith('TITLE_ROLE_') })),
+    ...Object.entries(roles).map(([key, label]) => ({ key, label, type: 'role', optional: key === 'UNPAID_FEES_ROLE_ID' || key.startsWith('TITLE_ROLE_') })),
     ...Object.entries(numeric).map(([key, [label, fallback, min, max, scale]]) => ({ key, label, type: 'number', fallback, min, max, scale })),
   ];
 }
@@ -52,6 +52,7 @@ function setting(key, state = readState()) {
     const minimum = key === 'HOLDER_RPC_DELAY_MS' ? 0 : 1;
     return Number.isFinite(value) && value >= minimum ? value : fallback;
   }
+  if (key === 'UNPAID_FEES_ROLE_ID') return process.env[key]?.trim() || '1321167241240248320';
   return process.env[key]?.trim() || '';
 }
 
