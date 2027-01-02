@@ -146,6 +146,16 @@ input[type="text"] {
 #addWalletSelect,
 .solana-address {
   text-transform: none;
+  font: 14px/1.5 ui-monospace, monospace;
+  letter-spacing: normal;
+  text-shadow: none;
+}
+
+.pay-all .solana-address,
+.solarian-card .solana-address {
+  display: block;
+  margin: 6px 0;
+  color: #ffcd91;
 }
 
 .solana-address {
@@ -521,10 +531,6 @@ button:hover {
   font-size: 24px;
   font-weight: 700;
   user-select: all;
-}
-
-.verification-payment .solana-address {
-  font: 14px/1.5 ui-monospace, monospace;
 }
 
 .verification-icon.success ~ button {

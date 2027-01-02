@@ -118,6 +118,17 @@ document.addEventListener("DOMContentLoaded", function () {
         return (digits.slice(0, -9) + '.' + digits.slice(-9)).replace(/\.?0+$/, '');
     }
 
+    function showPaymentInstructions(element, amount, recipient, message) {
+        const address = document.createElement('span');
+        address.className = 'solana-address';
+        address.textContent = recipient;
+        element.replaceChildren(
+            `Send exactly ${formatSol(amount)} SOL in one transfer from any linked wallet to`,
+            address,
+            message,
+        );
+    }
+
     function feeBreakdown(fee) {
         const lines = [];
         if (fee.breakdown) {
@@ -215,14 +226,14 @@ document.addEventListener("DOMContentLoaded", function () {
                 };
                 card.appendChild(button);
             } else if (fee?.status === 'pending') {
-                const amount = formatSol(fee.amount);
                 if (fee.breakdown) card.appendChild(feeBreakdown(fee));
                 if (walletList.querySelector('.pay-all[data-active]')) {
                     grid.appendChild(card);
                     continue;
                 }
                 const instructions = document.createElement('p');
-                instructions.textContent = `Send exactly ${amount} SOL from any linked wallet to ${fee.recipient}. Roles update automatically after confirmation.`;
+                showPaymentInstructions(instructions, fee.amount, fee.recipient,
+                    'Roles update automatically after confirmation.');
                 const copy = document.createElement('button');
                 copy.type = 'button';
                 copy.textContent = 'Copy address';
@@ -341,7 +352,8 @@ document.addEventListener("DOMContentLoaded", function () {
                 panel.dataset.active = 'true';
                 for (const token of due) token.fees.status = 'pending';
                 renderWalletList({ wallets }, lookupId);
-                instructions.textContent = `Send exactly ${formatSol(result.amount)} SOL in one transfer from any linked wallet to ${result.recipient}. This covers all ${result.count} fees. Roles update after confirmation.`;
+                showPaymentInstructions(instructions, result.amount, result.recipient,
+                    `This covers all ${result.count} fees. Roles update after confirmation.`);
                 button.textContent = 'Copy address';
                 button.disabled = false;
                 button.onclick = async () => {
